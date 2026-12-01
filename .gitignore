@@ -6,6 +6,7 @@
 *.key
 *.crt
 *.p12
+infra/nginx/certs/
 
 # ===== Frontend (React + Vite) =====
 node_modules/

@@ -24,11 +24,11 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "127.0.0.1:443:443"     # admin panel over HTTPS (after setup)
-      - "127.0.0.1:8080:8080"   # admin + setup wizard
+      - "127.0.0.1:8080:8080"   # setup wizard and recovery only
       - "127.0.0.1:25:25"       # SMTP (testing only)
       - "127.0.0.1:465:465"     # sending, for Thunderbird testing
       - "127.0.0.1:993:993"     # reading, for Thunderbird testing
+      # 443 is now handled by nginx
     volumes:
       - stalwart-etc:/etc/stalwart
       - stalwart-data:/var/lib/stalwart
@@ -44,11 +44,30 @@ services:
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
       KC_DB_USERNAME: keycloak
       KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      KC_HOSTNAME: https://auth.company.test   # the one public address
+      KC_PROXY_HEADERS: xforwarded             # trust nginx's forwarded headers
+      KC_HTTP_ENABLED: "true"                  # nginx talks plain HTTP inside Docker
     depends_on:
       postgres:
         condition: service_healthy
+    # no ports: reached through nginx only
+
+  nginx:
+    image: nginx:1.29-alpine
+    restart: unless-stopped
+    depends_on:
+      - stalwart
+      - keycloak
     ports:
-      - "127.0.0.1:8180:8080"   # Keycloak inside uses 8080; on the laptop it's 8180
+      - "127.0.0.1:443:443"
+    volumes:
+      - ./nginx/conf:/etc/nginx/conf.d:ro      # your "conf" folder → nginx's conf.d
+      - ./nginx/certs:/etc/nginx/certs:ro
+    networks:
+      default:
+        aliases:                # containers find these names through nginx too
+          - mail.company.test
+          - auth.company.test
 
 volumes:
   pg-data:
