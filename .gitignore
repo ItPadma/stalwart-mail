@@ -1,0 +1,38 @@
+# ===== Secrets: never commit =====
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+
+# ===== Frontend (React + Vite) =====
+node_modules/
+frontend/dist/
+frontend/build/
+*.local
+.vite/
+
+# ===== Logs =====
+*.log
+npm-debug.log*
+logs/
+
+# ===== Backups and dumps (they hold real data) =====
+backups/
+*.sql
+*.dump
+*.tar.gz
+*.zip
+
+# ===== Editor and OS files =====
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ===== Claude files (kept in their own repo) =====
+CLAUDE.md

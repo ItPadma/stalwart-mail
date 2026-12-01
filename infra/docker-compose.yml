@@ -1,0 +1,39 @@
+services:
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: stalwart
+      POSTGRES_USER: stalwart
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pg-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stalwart -d stalwart"]
+      interval: 5s
+      retries: 10
+    # no ports: database stays private
+
+  stalwart:
+    image: stalwartlabs/stalwart:v1
+    init: true
+    restart: unless-stopped
+    # environment:
+    #   STALWART_RECOVERY_ADMIN: admin:${STALWART_RECOVERY_PASSWORD}   # temporary: remove after recovery
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:443:443"     # admin panel over HTTPS (after setup)
+      - "127.0.0.1:8080:8080"   # admin + setup wizard
+      - "127.0.0.1:25:25"       # SMTP (testing only)
+      - "127.0.0.1:465:465"     # sending, for Thunderbird testing
+      - "127.0.0.1:993:993"     # reading, for Thunderbird testing
+    volumes:
+      - stalwart-etc:/etc/stalwart
+      - stalwart-data:/var/lib/stalwart
+
+volumes:
+  pg-data:
+  stalwart-etc:
+  stalwart-data:
