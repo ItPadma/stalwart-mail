@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from 'react-oidc-context'
-import { getSession, jmap, mailAccountId, type Session } from './jmap'
+import { downloadBlob, getSession, jmap, mailAccountId, type Session } from './jmap'
+import SafeHtml, { sanitizeEmail } from './SafeHtml'
 import Compose, { type ComposeInitial } from './Compose'
 
 type Mailbox = { id: string; name: string; role: string | null; unreadEmails: number; sortOrder: number }
@@ -22,9 +23,19 @@ type EmailFull = EmailSummary & {
   messageId: string[] | null
   references: string[] | null
   textBody: BodyPart[]
+  htmlBody: BodyPart[]
   bodyValues: Record<string, { value: string }>
-  attachments: { blobId: string; name: string | null; size: number; type: string }[]
+  attachments: Attachment[]
 }
+type Attachment = { blobId: string; name: string | null; size: number; type: string; cid: string | null; disposition: string | null }
+
+const OWN_DOMAIN = 'company.test'
+const htmlOf = (m: EmailFull) =>
+  (m.htmlBody ?? [])
+    .filter((p) => p.type === 'text/html')
+    .map((p) => m.bodyValues[p.partId]?.value ?? '')
+    .join('')
+const isInlineImage = (a: Attachment) => !!a.cid && a.disposition !== 'attachment' && a.type.startsWith('image/')
 
 const ROLE_ORDER = ['inbox', 'drafts', 'sent', 'archive', 'junk', 'trash']
 const rank = (m: Mailbox) => {
@@ -107,6 +118,8 @@ export default function Inbox() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [composing, setComposing] = useState(false)
+  const [opening, setOpening] = useState(false)
+  const openSeq = useRef(0) // each click gets a number; only the latest click may show its result
   const [composeInit, setComposeInit] = useState<ComposeInitial>({})
   const [composeKey, setComposeKey] = useState(0) // new key = fresh compose form
 
@@ -166,17 +179,43 @@ export default function Inbox() {
   // 3. Open one email + mark it as read
   async function openEmail(id: string) {
     if (!session) return
+    const seq = ++openSeq.current
     const acc = mailAccountId(session)
+    setOpening(true)
+    setOpen(null)
     try {
       const res = await jmap(token.current, session, [
-        ['Email/get', { accountId: acc, ids: [id], properties: ['from', 'to', 'cc', 'replyTo', 'messageId', 'references', 'subject', 'receivedAt', 'preview', 'keywords', 'hasAttachment', 'textBody', 'bodyValues', 'attachments'], fetchTextBodyValues: true }, 'g'],
-        ['Email/set', { accountId: acc, update: { [id]: { 'keywords/$seen': true } } }, 's'],
+        [
+          'Email/get',
+          {
+            accountId: acc,
+            ids: [id],
+            properties: ['from', 'to', 'cc', 'replyTo', 'messageId', 'references', 'subject', 'receivedAt', 'preview', 'keywords', 'hasAttachment', 'textBody', 'htmlBody', 'bodyValues', 'attachments'],
+            fetchTextBodyValues: true,
+            fetchHTMLBodyValues: true,
+            maxBodyValueBytes: 1048576, // text only, max 1 MB; attachments load only when clicked
+          },
+          'g',
+        ],
       ])
+      if (seq !== openSeq.current) return // user already clicked another email
       setOpen(res[0][1].list[0])
-      setEmails((list) => list.map((m) => (m.id === id ? { ...m, keywords: { ...m.keywords, $seen: true } } : m)))
-      await loadMailboxes(session) // refresh unread counts
+      setOpening(false)
+
+      // Mark as read in the background
+      const wasUnread = !emails.find((m) => m.id === id)?.keywords?.$seen
+      if (wasUnread) {
+        await jmap(token.current, session, [
+          ['Email/set', { accountId: acc, update: { [id]: { 'keywords/$seen': true } } }, 's'],
+        ])
+        setEmails((list) => list.map((m) => (m.id === id ? { ...m, keywords: { ...m.keywords, $seen: true } } : m)))
+        await loadMailboxes(session) // refresh unread counts
+      }
     } catch (e) {
-      setError(String(e))
+      if (seq === openSeq.current) {
+        setOpening(false)
+        setError(String(e))
+      }
     }
   }
 
@@ -225,6 +264,56 @@ export default function Inbox() {
       setEmails((list) => list.map((m) => (m.id === id ? { ...m, keywords: { ...m.keywords, $seen: false } } : m)))
       setOpen(null)
       await loadMailboxes(session)
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+
+  // 5. Safe HTML view: inline images, remote images on request, downloads
+  const [showImages, setShowImages] = useState(false)
+  const [cidUrls, setCidUrls] = useState<Record<string, string>>({})
+
+  useEffect(() => {
+    setShowImages(false)
+    setCidUrls({})
+    if (!open || !session) return
+    const inline = (open.attachments ?? []).filter(isInlineImage)
+    if (inline.length === 0) return
+    const urls: Record<string, string> = {}
+    let cancelled = false
+    Promise.all(
+      inline.map(async (a) => {
+        const b = await downloadBlob(token.current, session, a.blobId, a.name || 'image', a.type)
+        urls[a.cid!.replace(/^<|>$/g, '')] = URL.createObjectURL(b)
+      }),
+    )
+      .then(() => !cancelled && setCidUrls({ ...urls }))
+      .catch(() => {})
+    return () => {
+      cancelled = true
+      Object.values(urls).forEach((u) => URL.revokeObjectURL(u))
+    }
+  }, [open, session])
+
+  const isSpam = currentRole === 'junk'
+  const safe = useMemo(() => {
+    if (!open || isSpam) return null // spam: plain text only
+    const html = htmlOf(open)
+    return html ? sanitizeEmail(html, showImages, cidUrls) : null
+  }, [open, isSpam, showImages, cidUrls])
+
+  const external = open ? (open.from ?? []).some((a) => !a.email.toLowerCase().endsWith('@' + OWN_DOMAIN)) : false
+
+  async function download(a: Attachment) {
+    if (!session) return
+    try {
+      const b = await downloadBlob(token.current, session, a.blobId, a.name || 'attachment', a.type)
+      const url = URL.createObjectURL(b)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = a.name || 'attachment'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 10000)
     } catch (e) {
       setError(String(e))
     }
@@ -330,7 +419,8 @@ export default function Inbox() {
               />
             )
           })()}
-          {!composing && !open && <p className="text-gray-500">Select an email to read it.</p>}
+          {!composing && opening && <p className="text-gray-500">Opening…</p>}
+          {!composing && !opening && !open && <p className="text-gray-500">Select an email to read it.</p>}
           {!composing && open && (
             <>
               <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -387,7 +477,13 @@ export default function Inbox() {
               {currentRole === 'junk' && (
                 <div className="mb-4 rounded border border-red-300 bg-red-50 p-3 text-red-800">
                   ⚠ <b>This email was marked as spam.</b> Don't click links, open attachments or reply. If you know the
-                  sender and expected this email, use <b>Not spam</b>. If unsure, ask the IT team or an administrator for support.
+                  sender and expected this email, use <b>Not spam</b>. If unsure, ask IT.
+                </div>
+              )}
+              {!isSpam && external && (
+                <div className="mb-4 rounded border border-yellow-300 bg-yellow-50 p-3 text-yellow-900">
+                  ⚠ <b>External sender.</b> This email comes from outside the company. Be careful with links and
+                  attachments, especially if it asks for passwords, payments or urgent action.
                 </div>
               )}
               <h1 className="mb-2 text-lg font-semibold">{open.subject || '(no subject)'}</h1>
@@ -397,16 +493,34 @@ export default function Inbox() {
                 {open.cc && <div>Cc: {names(open.cc)}</div>}
                 <div>{when(open.receivedAt)}</div>
               </div>
-              {open.attachments?.length > 0 && (
+              {open.attachments?.filter((a) => !isInlineImage(a)).length > 0 && (
                 <ul className="mb-4 flex flex-wrap gap-2">
-                  {open.attachments.map((a, i) => (
-                    <li key={i} className="rounded border px-2 py-1">
-                      📎 {a.name || 'attachment'} ({sizeText(a.size)})
-                    </li>
-                  ))}
+                  {open.attachments
+                    .filter((a) => !isInlineImage(a))
+                    .map((a, i) => (
+                      <li key={i}>
+                        {isSpam ? (
+                          <span className="inline-block rounded border px-2 py-1 text-gray-500">
+                            📎 {a.name || 'attachment'} ({sizeText(a.size)})
+                          </span>
+                        ) : (
+                          <button className="rounded border px-2 py-1 hover:bg-gray-100" title="Download" onClick={() => download(a)}>
+                            ⬇ {a.name || 'attachment'} ({sizeText(a.size)})
+                          </button>
+                        )}
+                      </li>
+                    ))}
                 </ul>
               )}
-              <pre className="whitespace-pre-wrap font-sans">{bodyText(open)}</pre>
+              {safe && safe.blocked > 0 && !showImages && (
+                <div className="mb-4 flex items-center justify-between rounded border bg-gray-50 px-3 py-2 text-gray-700">
+                  <span>🛡 {safe.blocked} remote image(s) blocked to protect your privacy.</span>
+                  <button className="rounded border px-2 py-1 hover:bg-gray-100" onClick={() => setShowImages(true)}>
+                    Show images
+                  </button>
+                </div>
+              )}
+              {safe ? <SafeHtml html={safe.html} /> : <pre className="whitespace-pre-wrap font-sans">{bodyText(open)}</pre>}
             </>
           )}
         </article>
