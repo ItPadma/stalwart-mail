@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuth } from 'react-oidc-context'
 import { getSession, jmap, mailAccountId, type Session } from './jmap'
+import Compose from './Compose'
 
 type Mailbox = { id: string; name: string; role: string | null; unreadEmails: number; sortOrder: number }
 type Address = { name: string | null; email: string }
@@ -54,6 +55,8 @@ export default function Inbox() {
   const [open, setOpen] = useState<EmailFull | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [composing, setComposing] = useState(false)
+  const [notice, setNotice] = useState('')
 
   const loadMailboxes = useCallback(async (s: Session) => {
     const [[, res]] = await jmap(token.current, s, [
@@ -129,6 +132,13 @@ export default function Inbox() {
         </span>
       </header>
 
+      {notice && (
+        <div className="flex justify-between bg-green-50 px-4 py-2 text-green-700">
+          {notice}
+          <button onClick={() => setNotice('')}>✕</button>
+        </div>
+      )}
+
       {error && (
         <div className="flex justify-between bg-red-50 px-4 py-2 text-red-700">
           {error}
@@ -139,10 +149,16 @@ export default function Inbox() {
       <div className="flex min-h-0 flex-1">
         {/* Folders */}
         <nav className="w-52 shrink-0 overflow-y-auto border-r bg-gray-50 p-2">
+          <button
+            className="mb-2 w-full rounded bg-blue-600 px-3 py-2 text-white hover:bg-blue-700"
+            onClick={() => { setComposing(true); setOpen(null); setNotice('') }}
+          >
+            ✏️ New email
+          </button>
           {mailboxes.map((m) => (
             <button
               key={m.id}
-              onClick={() => setCurrent(m.id)}
+              onClick={() => { setCurrent(m.id); setComposing(false) }}
               className={`flex w-full justify-between rounded px-3 py-2 text-left hover:bg-gray-200 ${m.id === current ? 'bg-gray-200 font-semibold' : ''}`}
             >
               <span>{m.name}</span>
@@ -160,7 +176,7 @@ export default function Inbox() {
             return (
               <button
                 key={m.id}
-                onClick={() => openEmail(m.id)}
+                onClick={() => { setComposing(false); openEmail(m.id) }}
                 className={`block w-full border-b px-4 py-3 text-left hover:bg-gray-50 ${open?.id === m.id ? 'bg-blue-50' : ''}`}
               >
                 <div className="flex justify-between gap-2">
@@ -179,8 +195,31 @@ export default function Inbox() {
 
         {/* Reading pane */}
         <article className="min-w-0 flex-1 overflow-y-auto p-6">
-          {!open && <p className="text-gray-500">Select an email to read it.</p>}
-          {open && (
+          {composing && session && (() => {
+            const draftsId = mailboxes.find((m) => m.role === 'drafts')?.id
+            const sentId = mailboxes.find((m) => m.role === 'sent')?.id
+            if (!draftsId || !sentId) return <p className="text-red-600">Drafts or Sent folder not found.</p>
+            const email = String(auth.user?.profile.email ?? session.username)
+            return (
+              <Compose
+                session={session}
+                getToken={() => token.current}
+                draftsId={draftsId}
+                sentId={sentId}
+                fromEmail={email}
+                fromName={String(auth.user?.profile.name ?? email)}
+                onClose={() => setComposing(false)}
+                onSent={() => {
+                  setComposing(false)
+                  setNotice('Email sent ✓')
+                  loadMailboxes(session)
+                  if (current) loadEmails(session, current)
+                }}
+              />
+            )
+          })()}
+          {!composing && !open && <p className="text-gray-500">Select an email to read it.</p>}
+          {!composing && open && (
             <>
               <h1 className="mb-2 text-lg font-semibold">{open.subject || '(no subject)'}</h1>
               <div className="mb-4 space-y-0.5 text-gray-600">
