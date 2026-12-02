@@ -1,0 +1,26 @@
+import express, { type NextFunction, type Request, type Response } from 'express'
+import { authenticate } from './auth.js'
+import { cfg } from './config.js'
+import { staff } from './routes/staff.js'
+
+const app = express()
+app.disable('x-powered-by')
+app.use(express.json({ limit: '100kb' }))
+
+// Health check (no login needed)
+app.get('/admin-api/health', (_req, res) => res.json({ ok: true }))
+
+// Everything else needs a valid admin login
+const api = express.Router()
+api.use(authenticate)
+api.get('/me', (_req, res) => res.json(res.locals.admin))
+api.use('/staff', staff)
+app.use('/admin-api', api)
+
+// Errors: log the details, send a short message
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  console.error(err)
+  res.status(500).json({ error: err instanceof Error ? err.message : 'Unexpected error' })
+})
+
+app.listen(cfg.port, () => console.log(`admin-api listening on :${cfg.port}`))

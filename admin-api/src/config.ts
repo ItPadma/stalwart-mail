@@ -1,0 +1,32 @@
+// All settings come from environment variables (set in infra/.env and docker-compose.yml)
+function need(name: string): string {
+  const v = process.env[name]
+  if (!v) throw new Error(`Missing environment variable ${name}`)
+  return v
+}
+
+export const cfg = {
+  port: Number(process.env.PORT ?? 3000),
+  mailDomain: need('MAIL_DOMAIN'), // company.test
+  // Keycloak: internal address for API calls, public issuer for checking login tokens
+  keycloakUrl: need('KEYCLOAK_URL'), // http://keycloak:8080
+  realm: process.env.KEYCLOAK_REALM ?? 'company',
+  issuer: need('KEYCLOAK_ISSUER'), // https://auth.company.test/realms/company
+  audience: process.env.ADMIN_API_AUDIENCE ?? 'mail-admin-api',
+  kcClientId: process.env.KC_ADMIN_CLIENT_ID ?? 'mail-admin-api',
+  kcClientSecret: need('KC_ADMIN_CLIENT_SECRET'),
+  // Stalwart management API
+  stalwartUrl: need('STALWART_URL'), // http://stalwart:8080
+  stalwartApiKey: need('STALWART_API_KEY'),
+  defaultQuotaGB: Number(process.env.DEFAULT_QUOTA_GB ?? 2),
+  auditFile: process.env.AUDIT_FILE ?? '/data/audit.log',
+}
+
+// Who may do what (Keycloak realm roles)
+export const ROLES = {
+  superAdmin: 'mail-super-admin',
+  admin: 'mail-admin',
+  helpdesk: 'mail-helpdesk',
+  monitoring: 'mail-monitoring',
+  auditor: 'mail-auditor',
+} as const

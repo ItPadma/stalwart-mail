@@ -3,6 +3,7 @@ import { useAuth } from 'react-oidc-context'
 import { Navigate, Route, Routes } from 'react-router'
 import { BRAND } from './config'
 import { NoticeProvider } from './hooks/useNotice'
+import AdminStaffPage from './pages/AdminStaffPage'
 import ComposePage from './pages/ComposePage'
 import MailPage from './pages/MailPage'
 import SearchPage from './pages/SearchPage'
@@ -57,6 +58,7 @@ export default function App() {
         <Route path="/search" element={<SearchPage />} />
         <Route path="/search/:emailId" element={<SearchPage />} />
         <Route path="/compose" element={<ComposePage />} />
+        <Route path="/admin/staff" element={<AdminStaffPage />} />
         <Route path="*" element={<Navigate to="/mail/inbox" replace />} />
       </Routes>
     </NoticeProvider>

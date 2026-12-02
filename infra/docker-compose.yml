@@ -54,12 +54,30 @@ services:
         condition: service_healthy
     # no ports: reached through nginx only
 
+  admin-api:
+    build: ../admin-api
+    restart: unless-stopped
+    environment:
+      MAIL_DOMAIN: company.test
+      KEYCLOAK_URL: https://auth.company.test
+      KEYCLOAK_REALM: company
+      KEYCLOAK_ISSUER: https://auth.company.test/realms/company
+      KC_ADMIN_CLIENT_SECRET: ${KC_ADMIN_CLIENT_SECRET}
+      STALWART_URL: http://stalwart:8080
+      STALWART_API_KEY: ${STALWART_API_KEY}
+      NODE_EXTRA_CA_CERTS: /certs/ca.crt               # ← new: trust our test CA
+    volumes:
+      - admin-audit:/data
+      - ./nginx/certs/ca.crt:/certs/ca.crt:ro          # ← new: trust our test CA
+    depends_on: [keycloak, stalwart]
+
   nginx:
     image: nginx:1.29-alpine
     restart: unless-stopped
     depends_on:
       - stalwart
       - keycloak
+      - admin-api
     ports:
       - "127.0.0.1:443:443"
     volumes:
@@ -75,3 +93,4 @@ volumes:
   pg-data:
   stalwart-etc:
   stalwart-data:
+  admin-audit:

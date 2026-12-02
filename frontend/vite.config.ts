@@ -8,6 +8,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/jmap': { target: 'https://mail.company.test', changeOrigin: true, secure: false },
+      '/admin-api': { target: 'https://mail.company.test', changeOrigin: true, secure: false },
     },
   },
 })

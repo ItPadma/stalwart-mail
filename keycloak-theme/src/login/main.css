@@ -36,3 +36,14 @@
 .kc-pw-hide::before {
     content: "Hide";
 }
+
+#kc-content label:has(> input[type="checkbox"]) {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    cursor: pointer;
+}
+#kc-content input[type="checkbox"] {
+    margin: 0;
+    flex-shrink: 0;
+}
