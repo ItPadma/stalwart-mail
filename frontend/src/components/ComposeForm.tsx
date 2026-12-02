@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { LIMITS, OWN_DOMAIN } from '../config'
 import { useMailboxes } from '../hooks/useMail'
 import { useMailApi } from '../hooks/useMailApi'
+import { useOnline } from '../hooks/useOnline'
 import type { Attachment } from '../types/mail'
 import type { ComposeInitial } from '../utils/compose'
 import { MB, isValidAddress, mb, roleId, splitAddresses } from '../utils/format'
@@ -12,6 +13,7 @@ const TITLES = { new: 'New email', reply: 'Reply', replyAll: 'Reply all', forwar
 export default function ComposeForm({ initial, onSent, onCancel }: { initial: ComposeInitial; onSent: () => void; onCancel: () => void }) {
   const { api, me } = useMailApi()
   const { data: mailboxes = [] } = useMailboxes()
+  const online = useOnline()
   const [to, setTo] = useState(initial.to ?? '')
   const [cc, setCc] = useState(initial.cc ?? '')
   const [subject, setSubject] = useState(initial.subject ?? '')
@@ -145,12 +147,14 @@ export default function ComposeForm({ initial, onSent, onCancel }: { initial: Co
         </ul>
       )}
 
+      {!online && <p className="mb-2 text-gray-600">You're offline. Your text is kept; Send works again when you're back online.</p>}
       {error && <p className="mb-2 text-red-600">{error}</p>}
       {status && <p className="mb-2 text-brand-800">{status}</p>}
 
       <div className="flex flex-wrap items-center gap-2 pb-2">
         <button
-          disabled={busy}
+          disabled={busy || !online}
+          title={online ? undefined : 'You are offline'}
           className="flex items-center gap-2 rounded-full bg-brand-800 px-5 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-50"
           onClick={send}
         >

@@ -1,10 +1,11 @@
 import { ArrowLeft, Menu, Search } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { MobileBarContext } from '../hooks/useMobileBar'
 import { usePresence } from '../hooks/usePresence'
 import { BRAND } from '../config'
 import { useNotice } from '../hooks/useNotice'
 import Notices from './Notices'
+import OfflineBar from './OfflineBar'
 import ProfileMenu from './ProfileMenu'
 import SearchBox from './SearchBox'
 import Sidebar from './Sidebar'
@@ -19,6 +20,14 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   const [barTarget, setBarTarget] = useState<HTMLDivElement | null>(null)
   const [barActive, setBarActive] = useState(false) // an opened email uses the phone top bar
   const drawer = usePresence(menuOpen, 220)
+
+  // Phone search bar: close it when the screen becomes tablet/laptop size (the normal search box shows there)
+  useEffect(() => {
+    const wide = window.matchMedia('(min-width: 768px)')
+    const onChange = () => wide.matches && setSearchOpen(false)
+    wide.addEventListener('change', onChange)
+    return () => wide.removeEventListener('change', onChange)
+  }, [])
 
   return (
     <MobileBarContext.Provider value={{ target: barTarget, setActive: setBarActive }}>
@@ -58,6 +67,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         <div ref={setBarTarget} className={!searchOpen && barActive ? 'flex min-w-0 flex-1 items-center gap-1 md:hidden' : 'hidden'} />
       </header>
 
+      <OfflineBar />
       <Notices />
 
       <div className="flex min-h-0 flex-1">

@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 import { useNavigate } from 'react-router'
 import { useEmails, useMailboxes, useMarkSeen, useRefreshMail } from '../hooks/useMail'
 import { useMailApi } from '../hooks/useMailApi'
+import { useMinDuration } from '../hooks/useMinDuration'
 import { useNotice } from '../hooks/useNotice'
 import type { EmailSummary, Mailbox } from '../types/mail'
 import { folderSlug, label, roleId } from '../utils/format'
@@ -24,6 +25,7 @@ export default function MessageList({ mailbox, selectedId, className = '' }: { m
   const { notify, fail } = useNotice()
   const slug = folderSlug(mailbox)
   const isSpam = mailbox.role === 'junk'
+  const refreshing = useMinDuration(isFetching && !isLoading) // visible at least 0.6 s
   const autoDeletes = mailbox.role === 'trash' || mailbox.role === 'junk'
 
   // All loaded pages as one list (without duplicates if new mail shifted the pages)
@@ -92,12 +94,12 @@ export default function MessageList({ mailbox, selectedId, className = '' }: { m
           </p>
         </div>
         <button className={iconBtn} title="Refresh" onClick={() => refetch()}>
-          <RefreshCw size={18} className={isFetching ? 'animate-spin' : ''} />
+          <RefreshCw size={18} className={refreshing ? 'animate-spin' : ''} />
         </button>
       </div>
       {/* Thin moving bar while the list refreshes */}
       <div className="relative h-0.5 overflow-hidden bg-transparent">
-        {isFetching && !isLoading && <div className="absolute inset-y-0 left-0 w-1/4 animate-progress rounded-full bg-brand-600" />}
+        {refreshing && <div className="absolute inset-y-0 left-0 w-1/4 animate-progress rounded-full bg-brand-600" />}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto bg-gray-50 pb-2">
         {autoDeletes && (

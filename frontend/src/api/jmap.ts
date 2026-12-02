@@ -16,6 +16,17 @@ const USING = ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ie
 const BUSY_RETRIES = [500, 1500] // wait (ms) before trying again when the server is busy
 const BUSY_TEXT = 'The server is busy. Please try again in a moment.'
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const UNREACHABLE_TEXT = "Can't reach the mail server. Check your internet connection and try again."
+
+// fetch() that turns "no connection" (TypeError: Failed to fetch) into a clear message
+async function send(url: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init)
+  } catch (e) {
+    if (e instanceof TypeError) throw new Error(UNREACHABLE_TEXT)
+    throw e
+  }
+}
 
 // Full URLs from the server (https://mail.company.test/...) are turned into paths,
 // so the browser stays on our own address and Vite/Nginx forwards them.
@@ -25,7 +36,7 @@ const localPath = (url: string) => {
 }
 
 export async function getSession(token: string): Promise<Session> {
-  const r = await fetch('/jmap/session', { headers: { Authorization: `Bearer ${token}` } })
+  const r = await send('/jmap/session', { headers: { Authorization: `Bearer ${token}` } })
   if (!r.ok) throw new Error(`Session failed: ${r.status} ${r.statusText}`)
   return r.json()
 }
@@ -36,7 +47,7 @@ export function mailAccountId(session: Session): string {
 
 export async function jmap(token: string, session: Session, calls: MethodCall[]): Promise<MethodResponse[]> {
   for (let attempt = 0; ; attempt++) {
-    const r = await fetch(localPath(session.apiUrl), {
+    const r = await send(localPath(session.apiUrl), {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ using: USING, methodCalls: calls }),
@@ -75,7 +86,7 @@ export async function jmap(token: string, session: Session, calls: MethodCall[])
 
 export async function uploadBlob(token: string, session: Session, file: File): Promise<{ blobId: string; size: number; type: string }> {
   const url = session.uploadUrl.replace('{accountId}', encodeURIComponent(mailAccountId(session)))
-  const r = await fetch(localPath(url), {
+  const r = await send(localPath(url), {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': file.type || 'application/octet-stream' },
     body: file,
@@ -90,7 +101,7 @@ export async function downloadBlob(token: string, session: Session, blobId: stri
     .replace('{blobId}', encodeURIComponent(blobId))
     .replace('{name}', encodeURIComponent(name))
     .replace('{type}', encodeURIComponent(type || 'application/octet-stream'))
-  const r = await fetch(localPath(url), { headers: { Authorization: `Bearer ${token}` } })
+  const r = await send(localPath(url), { headers: { Authorization: `Bearer ${token}` } })
   if (!r.ok) throw new Error(`Download of "${name}" failed: ${r.status} ${r.statusText}`)
   return r.blob()
 }
