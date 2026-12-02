@@ -17,6 +17,7 @@ export type EmailSummary = {
   preview: string
   keywords: Record<string, boolean>
   hasAttachment: boolean
+  mailboxIds: Record<string, boolean>
 }
 
 export type BodyPart = { partId: string; type: string }

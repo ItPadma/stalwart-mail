@@ -21,7 +21,7 @@ export type SendInput = {
   sentId: string
 }
 
-const SUMMARY_PROPS = ['from', 'subject', 'receivedAt', 'preview', 'keywords', 'hasAttachment']
+const SUMMARY_PROPS = ['from', 'subject', 'receivedAt', 'preview', 'keywords', 'hasAttachment', 'mailboxIds']
 const FULL_PROPS = [...SUMMARY_PROPS, 'to', 'cc', 'replyTo', 'messageId', 'references', 'textBody', 'htmlBody', 'bodyValues', 'attachments']
 
 export function createMailApi(getToken: () => string, session: Session) {
@@ -41,6 +41,15 @@ export function createMailApi(getToken: () => string, session: Session) {
     async getEmails(mailboxId: string): Promise<EmailSummary[]> {
       const res = await call([
         ['Email/query', { accountId, filter: { inMailbox: mailboxId }, sort: [{ property: 'receivedAt', isAscending: false }], limit: LIMITS.listSize }, 'q'],
+        ['Email/get', { accountId, '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: SUMMARY_PROPS }, 'g'],
+      ])
+      return res[1][1].list
+    },
+
+    // Search all folders (filter built by utils/search.ts), newest first
+    async search(filter: Record<string, unknown>): Promise<EmailSummary[]> {
+      const res = await call([
+        ['Email/query', { accountId, filter, sort: [{ property: 'receivedAt', isAscending: false }], limit: LIMITS.listSize }, 'q'],
         ['Email/get', { accountId, '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: SUMMARY_PROPS }, 'g'],
       ])
       return res[1][1].list

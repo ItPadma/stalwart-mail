@@ -12,7 +12,9 @@ import { sanitizeEmail } from '../utils/sanitize'
 import MessageActions from './MessageActions'
 import SafeHtml from './SafeHtml'
 
-export default function MessageView({ id, mailbox }: { id: string; mailbox: Mailbox }) {
+type Props = { id: string; mailbox: Mailbox; backTo?: string; backLabel?: string }
+
+export default function MessageView({ id, mailbox, backTo, backLabel }: Props) {
   const { api } = useMailApi()
   const { data: email, isLoading, error } = useEmail(id)
   const refresh = useRefreshMail()
@@ -79,10 +81,10 @@ export default function MessageView({ id, mailbox }: { id: string; mailbox: Mail
 
   return (
     <div className="mx-auto max-w-4xl">
-      <Link to={`/mail/${folderSlug(mailbox)}`} className="mb-3 inline-flex items-center gap-1 text-brand-800 md:hidden">
-        <ArrowLeft size={16} /> Back to {label(mailbox)}
+      <Link to={backTo ?? `/mail/${folderSlug(mailbox)}`} className="mb-3 inline-flex items-center gap-1 text-brand-800 md:hidden">
+        <ArrowLeft size={16} /> Back to {backLabel ?? label(mailbox)}
       </Link>
-      <MessageActions email={email} mailbox={mailbox} />
+      <MessageActions email={email} mailbox={mailbox} backTo={backTo} />
 
       {isSpam && (
         <div className="mb-4 flex gap-2 rounded-lg border border-red-300 bg-red-50 p-3 text-red-800">

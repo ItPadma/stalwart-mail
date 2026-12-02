@@ -5,6 +5,7 @@ import { BRAND } from './config'
 import { NoticeProvider } from './hooks/useNotice'
 import ComposePage from './pages/ComposePage'
 import MailPage from './pages/MailPage'
+import SearchPage from './pages/SearchPage'
 
 // Blue screen with the logo, used while signing in (looks like the login page)
 function BrandScreen({ children }: { children: ReactNode }) {
@@ -53,6 +54,8 @@ export default function App() {
       <Routes>
         <Route path="/mail/:folder" element={<MailPage />} />
         <Route path="/mail/:folder/:emailId" element={<MailPage />} />
+        <Route path="/search" element={<SearchPage />} />
+        <Route path="/search/:emailId" element={<SearchPage />} />
         <Route path="/compose" element={<ComposePage />} />
         <Route path="*" element={<Navigate to="/mail/inbox" replace />} />
       </Routes>

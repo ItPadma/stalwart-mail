@@ -20,7 +20,7 @@ function Btn({ icon: Icon, text, onClick, primary }: { icon: LucideIcon; text: s
   )
 }
 
-export default function MessageActions({ email, mailbox }: { email: EmailFull; mailbox: Mailbox }) {
+export default function MessageActions({ email, mailbox, backTo }: { email: EmailFull; mailbox: Mailbox; backTo?: string }) {
   const { api } = useMailApi()
   const { data: mailboxes = [] } = useMailboxes()
   const refresh = useRefreshMail()
@@ -35,7 +35,7 @@ export default function MessageActions({ email, mailbox }: { email: EmailFull; m
       await action()
       refresh()
       notify(message)
-      navigate(`/mail/${slug}`)
+      navigate(backTo ?? `/mail/${slug}`)
     } catch (e) {
       fail(e)
     }

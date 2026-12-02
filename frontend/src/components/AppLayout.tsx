@@ -1,37 +1,53 @@
-import { LogOut, Menu } from 'lucide-react'
+import { ArrowLeft, Menu, Search } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { BRAND } from '../config'
-import { useMailApi } from '../hooks/useMailApi'
 import { useNotice } from '../hooks/useNotice'
-import Avatar from './Avatar'
 import Notices from './Notices'
+import ProfileMenu from './ProfileMenu'
+import SearchBox from './SearchBox'
 import Sidebar from './Sidebar'
 
 // Header + messages + folder list, around every mail screen.
 // Phone/tablet: folders open from the ☰ button. Laptop (lg and up): folders always visible.
+// Phone: the search icon turns the whole header into a search bar.
 export default function AppLayout({ children }: { children: ReactNode }) {
-  const { me, logout } = useMailApi()
   const { clear } = useNotice()
   const [menuOpen, setMenuOpen] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false) // phone only
 
   return (
     <div className="flex h-dvh flex-col bg-white text-sm text-gray-900">
-      <header className="flex items-center justify-between gap-2 bg-brand-800 px-3 py-2 text-white">
-        <span className="flex min-w-0 items-center gap-2">
-          <button className="rounded p-1.5 hover:bg-white/10 lg:hidden" aria-label="Folders" onClick={() => setMenuOpen(true)}>
-            <Menu size={22} />
-          </button>
-          <img src={BRAND.logo} alt="" className="h-8 w-8 rounded" />
-          <span className="truncate text-base font-semibold">{BRAND.name}</span>
-        </span>
-        <span className="flex min-w-0 items-center gap-2">
-          <span className="hidden truncate text-brand-100 sm:inline">{me.email}</span>
-          <Avatar name={me.name || me.email} size="sm" />
-          <button className="flex items-center gap-1 rounded px-2 py-1.5 hover:bg-white/10" onClick={logout} title="Log out">
-            <LogOut size={18} />
-            <span className="hidden md:inline">Log out</span>
-          </button>
-        </span>
+      <header className="flex h-14 shrink-0 items-center gap-2 bg-brand-800 px-3 text-white">
+        {searchOpen ? (
+          // Phone search mode: ← + search field
+          <>
+            <button className="rounded p-1.5 hover:bg-white/10" aria-label="Close search" onClick={() => setSearchOpen(false)}>
+              <ArrowLeft size={22} />
+            </button>
+            <div className="min-w-0 flex-1">
+              <SearchBox autoFocus onDone={() => setSearchOpen(false)} />
+            </div>
+          </>
+        ) : (
+          <>
+            <button className="rounded p-1.5 hover:bg-white/10 lg:hidden" aria-label="Folders" onClick={() => setMenuOpen(true)}>
+              <Menu size={22} />
+            </button>
+            <img src={BRAND.logo} alt="" className="h-8 w-8 rounded" />
+            <span className="truncate text-base font-semibold md:w-48 md:shrink-0">{BRAND.name}</span>
+
+            <div className="mx-2 hidden max-w-xl flex-1 md:flex">
+              <SearchBox />
+            </div>
+            {/* Right side: always pushed to the far right */}
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              <button className="rounded p-1.5 hover:bg-white/10 md:hidden" aria-label="Search" onClick={() => setSearchOpen(true)}>
+                <Search size={20} />
+              </button>
+              <ProfileMenu />
+            </div>
+          </>
+        )}
       </header>
 
       <Notices />
