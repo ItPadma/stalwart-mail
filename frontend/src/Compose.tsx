@@ -8,7 +8,21 @@ const OWN_DOMAIN = 'company.test'
 const EXTERNAL_WARN_MB = 20
 const MB = 1024 * 1024
 
+export type ExistingFile = { blobId: string; name: string | null; size: number; type: string }
+export type ComposeInitial = {
+  mode?: 'new' | 'reply' | 'forward'
+  to?: string
+  cc?: string
+  subject?: string
+  body?: string
+  inReplyTo?: string[]
+  references?: string[]
+  existing?: ExistingFile[] // attachments kept from the original (forward)
+  originalId?: string // the email we reply to / forward, to mark it answered/forwarded
+}
+
 type Props = {
+  initial: ComposeInitial
   session: Session
   getToken: () => string
   draftsId: string
@@ -24,11 +38,13 @@ const isValid = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)
 const mb = (bytes: number) => (bytes / MB).toFixed(1)
 
 export default function Compose(p: Props) {
-  const [to, setTo] = useState('')
-  const [cc, setCc] = useState('')
-  const [subject, setSubject] = useState('')
-  const [body, setBody] = useState('')
+  const init = p.initial
+  const [to, setTo] = useState(init.to ?? '')
+  const [cc, setCc] = useState(init.cc ?? '')
+  const [subject, setSubject] = useState(init.subject ?? '')
+  const [body, setBody] = useState(init.body ?? '')
   const [files, setFiles] = useState<File[]>([])
+  const [existing, setExisting] = useState<ExistingFile[]>(init.existing ?? [])
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -36,7 +52,8 @@ export default function Compose(p: Props) {
   // Per-file limit: our 35 MB, or the server's upload limit if that is smaller
   const serverMax = p.session.capabilities['urn:ietf:params:jmap:core']?.maxSizeUpload ?? Infinity
   const maxFile = Math.min(MAX_FILE_MB * MB, serverMax)
-  const total = files.reduce((sum, f) => sum + f.size, 0)
+  const total = files.reduce((sum, f) => sum + f.size, 0) + existing.reduce((sum, f) => sum + f.size, 0)
+  const count = files.length + existing.length
 
   function addFiles(list: FileList | null) {
     if (!list) return
@@ -45,7 +62,7 @@ export default function Compose(p: Props) {
     const tooBig: string[] = []
     for (const f of Array.from(list)) {
       if (f.size > maxFile) tooBig.push(`${f.name} (${mb(f.size)} MB)`)
-      else if (next.length >= MAX_FILES) tooMany.push(f.name)
+      else if (next.length + existing.length >= MAX_FILES) tooMany.push(f.name)
       else next.push(f)
     }
     const msgs: string[] = []
@@ -79,7 +96,12 @@ export default function Compose(p: Props) {
       const acc = mailAccountId(p.session)
 
       // 1. Upload files one by one
-      const attachments: Record<string, string>[] = []
+      const attachments: Record<string, string>[] = existing.map((f) => ({
+        blobId: f.blobId,
+        type: f.type || 'application/octet-stream',
+        name: f.name || 'attachment',
+        disposition: 'attachment',
+      }))
       for (let i = 0; i < files.length; i++) {
         setStatus(`Uploading ${i + 1}/${files.length}: ${files[i].name} (${mb(files[i].size)} MB)…`)
         const blob = await uploadBlob(p.getToken(), p.session, files[i])
@@ -102,6 +124,8 @@ export default function Compose(p: Props) {
                 to: toList.map((email) => ({ email })),
                 ...(ccList.length ? { cc: ccList.map((email) => ({ email })) } : {}),
                 subject,
+                ...(init.inReplyTo?.length ? { inReplyTo: init.inReplyTo } : {}),
+                ...(init.references?.length ? { references: init.references } : {}),
                 bodyValues: { body: { value: body } },
                 textBody: [{ partId: 'body', type: 'text/plain' }],
                 attachments,
@@ -121,6 +145,13 @@ export default function Compose(p: Props) {
           },
           's',
         ],
+        ...(init.originalId
+          ? [[
+              'Email/set',
+              { accountId: acc, update: { [init.originalId]: { [init.mode === 'forward' ? 'keywords/$forwarded' : 'keywords/$answered']: true } } },
+              'o',
+            ] as [string, Record<string, unknown>, string]]
+          : []),
       ])
       const notCreated = res[0][1].notCreated?.draft
       if (notCreated) throw new Error(`Email not created: ${notCreated.type} ${notCreated.description ?? ''}`)
@@ -139,7 +170,7 @@ export default function Compose(p: Props) {
   const field = 'w-full rounded border px-3 py-2'
   return (
     <div className="flex h-full flex-col gap-3">
-      <h1 className="text-lg font-semibold">New email</h1>
+      <h1 className="text-lg font-semibold">{init.mode === 'reply' ? 'Reply' : init.mode === 'forward' ? 'Forward' : 'New email'}</h1>
       <input className={field} placeholder="To (separate with commas)" value={to} onChange={(e) => setTo(e.target.value)} />
       <input className={field} placeholder="Cc" value={cc} onChange={(e) => setCc(e.target.value)} />
       <input className={field} placeholder="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} />
@@ -151,10 +182,18 @@ export default function Compose(p: Props) {
           <input type="file" multiple className="hidden" onChange={(e) => { addFiles(e.target.files); e.target.value = '' }} />
         </label>
         <span className="ml-3 text-gray-500">
-          {files.length}/{MAX_FILES} files, {mb(total)} MB (max {Math.floor(maxFile / MB)} MB each)
+          {count}/{MAX_FILES} files, {mb(total)} MB (max {Math.floor(maxFile / MB)} MB each)
         </span>
-        {files.length > 0 && (
+        {count > 0 && (
           <ul className="mt-2 flex flex-wrap gap-2">
+            {existing.map((f, i) => (
+              <li key={`e${i}`} className="flex items-center gap-2 rounded border bg-gray-50 px-2 py-1">
+                {f.name || 'attachment'} ({mb(f.size)} MB)
+                <button className="text-gray-500 hover:text-red-600" onClick={() => setExisting(existing.filter((_, j) => j !== i))}>
+                  ✕
+                </button>
+              </li>
+            ))}
             {files.map((f, i) => (
               <li key={i} className="flex items-center gap-2 rounded border px-2 py-1">
                 {f.name} ({mb(f.size)} MB)

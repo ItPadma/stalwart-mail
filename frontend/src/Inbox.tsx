@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuth } from 'react-oidc-context'
 import { getSession, jmap, mailAccountId, type Session } from './jmap'
-import Compose from './Compose'
+import Compose, { type ComposeInitial } from './Compose'
 
 type Mailbox = { id: string; name: string; role: string | null; unreadEmails: number; sortOrder: number }
 type Address = { name: string | null; email: string }
@@ -18,9 +18,12 @@ type BodyPart = { partId: string; type: string }
 type EmailFull = EmailSummary & {
   to: Address[] | null
   cc: Address[] | null
+  replyTo: Address[] | null
+  messageId: string[] | null
+  references: string[] | null
   textBody: BodyPart[]
   bodyValues: Record<string, { value: string }>
-  attachments: { name: string | null; size: number }[]
+  attachments: { blobId: string; name: string | null; size: number; type: string }[]
 }
 
 const ROLE_ORDER = ['inbox', 'drafts', 'sent', 'archive', 'junk', 'trash']
@@ -28,6 +31,8 @@ const rank = (m: Mailbox) => {
   const i = m.role ? ROLE_ORDER.indexOf(m.role) : -1
   return i === -1 ? 100 + m.sortOrder : i
 }
+// Names shown in the app (the folder keeps its standard role on the server)
+const label = (m: Mailbox) => (m.role === 'junk' ? 'Spam' : m.name)
 const names = (a: Address[] | null) => a?.map((x) => x.name || x.email).join(', ') || '(unknown)'
 const when = (iso: string) => new Date(iso).toLocaleString()
 const sizeText = (bytes: number) => (bytes > 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`)
@@ -43,6 +48,52 @@ function bodyText(m: EmailFull): string {
     .join('\n')
 }
 
+// ---- Reply / forward helpers ----
+const addrList = (a: Address[] | null) => (a ?? []).map((x) => x.email)
+const unique = (list: string[], without: string) =>
+  [...new Set(list.map((e) => e.toLowerCase()))].filter((e) => e !== without.toLowerCase())
+const prefixed = (prefix: string, subject: string | null) => {
+  const s = subject || ''
+  return s.toLowerCase().startsWith(prefix.toLowerCase()) ? s : `${prefix} ${s}`
+}
+
+function buildReply(m: EmailFull, me: string, all: boolean): ComposeInitial {
+  const sender = addrList(m.replyTo?.length ? m.replyTo : m.from)
+  const to = all ? unique([...sender, ...addrList(m.to)], me) : sender
+  const cc = all ? unique(addrList(m.cc), me).filter((e) => !to.includes(e)) : []
+  const text = bodyText(m).trim()
+  const files = (m.attachments ?? []).map((a) => `${a.name || 'attachment'} (${sizeText(a.size)})`)
+  const quotedLines = [
+    ...(text ? text.split('\n') : []),
+    ...(files.length ? [`[${files.length} attachment(s), not included in this reply: ${files.join(', ')}]`] : []),
+  ]
+  const quoted = quotedLines.map((l) => `> ${l}`).join('\n')
+  const msgId = m.messageId?.[0]
+  return {
+    mode: 'reply',
+    to: to.join(', '),
+    cc: cc.join(', '),
+    subject: prefixed('Re:', m.subject),
+    body: `\n\nOn ${when(m.receivedAt)}, ${names(m.from)} wrote:\n${quoted}`,
+    inReplyTo: msgId ? [msgId] : undefined,
+    references: msgId ? [...(m.references ?? []), msgId] : undefined,
+    originalId: m.id,
+  }
+}
+
+function buildForward(m: EmailFull): ComposeInitial {
+  return {
+    mode: 'forward',
+    subject: prefixed('Fwd:', m.subject),
+    body:
+      `\n\n---------- Forwarded message ----------\n` +
+      `From: ${names(m.from)}\nDate: ${when(m.receivedAt)}\nSubject: ${m.subject || ''}\nTo: ${names(m.to)}\n\n` +
+      bodyText(m),
+    existing: m.attachments ?? [],
+    originalId: m.id,
+  }
+}
+
 export default function Inbox() {
   const auth = useAuth()
   const token = useRef('')
@@ -56,6 +107,15 @@ export default function Inbox() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [composing, setComposing] = useState(false)
+  const [composeInit, setComposeInit] = useState<ComposeInitial>({})
+  const [composeKey, setComposeKey] = useState(0) // new key = fresh compose form
+
+  function startCompose(init: ComposeInitial) {
+    setComposeInit(init)
+    setComposeKey((k) => k + 1)
+    setComposing(true)
+    setNotice('')
+  }
   const [notice, setNotice] = useState('')
 
   const loadMailboxes = useCallback(async (s: Session) => {
@@ -109,12 +169,62 @@ export default function Inbox() {
     const acc = mailAccountId(session)
     try {
       const res = await jmap(token.current, session, [
-        ['Email/get', { accountId: acc, ids: [id], properties: ['from', 'to', 'cc', 'subject', 'receivedAt', 'preview', 'keywords', 'hasAttachment', 'textBody', 'bodyValues', 'attachments'], fetchTextBodyValues: true }, 'g'],
+        ['Email/get', { accountId: acc, ids: [id], properties: ['from', 'to', 'cc', 'replyTo', 'messageId', 'references', 'subject', 'receivedAt', 'preview', 'keywords', 'hasAttachment', 'textBody', 'bodyValues', 'attachments'], fetchTextBodyValues: true }, 'g'],
         ['Email/set', { accountId: acc, update: { [id]: { 'keywords/$seen': true } } }, 's'],
       ])
       setOpen(res[0][1].list[0])
       setEmails((list) => list.map((m) => (m.id === id ? { ...m, keywords: { ...m.keywords, $seen: true } } : m)))
       await loadMailboxes(session) // refresh unread counts
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+
+  // 4. Actions on the open email
+  const roleId = (role: string) => mailboxes.find((m) => m.role === role)?.id
+  const currentRole = mailboxes.find((m) => m.id === current)?.role ?? null
+
+  async function moveTo(id: string, targetId: string, message: string) {
+    if (!session) return
+    try {
+      await jmap(token.current, session, [
+        ['Email/set', { accountId: mailAccountId(session), update: { [id]: { mailboxIds: { [targetId]: true } } } }, 'm'],
+      ])
+      setEmails((list) => list.filter((m) => m.id !== id))
+      setOpen(null)
+      setNotice(message)
+      await loadMailboxes(session)
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+
+  async function deleteEmail(id: string) {
+    if (!session) return
+    const trashId = roleId('trash')
+    if (trashId && current !== trashId) return moveTo(id, trashId, 'Moved to Deleted Items')
+    // Already in Deleted Items: delete for good
+    if (!window.confirm('Delete this email permanently? This cannot be undone.')) return
+    try {
+      await jmap(token.current, session, [['Email/set', { accountId: mailAccountId(session), destroy: [id] }, 'd']])
+      setEmails((list) => list.filter((m) => m.id !== id))
+      setOpen(null)
+      setNotice('Deleted permanently')
+      await loadMailboxes(session)
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+
+  async function markUnread(id: string) {
+    if (!session) return
+    try {
+      await jmap(token.current, session, [
+        ['Email/set', { accountId: mailAccountId(session), update: { [id]: { 'keywords/$seen': null } } }, 'u'],
+      ])
+      setEmails((list) => list.map((m) => (m.id === id ? { ...m, keywords: { ...m.keywords, $seen: false } } : m)))
+      setOpen(null)
+      await loadMailboxes(session)
     } catch (e) {
       setError(String(e))
     }
@@ -151,7 +261,7 @@ export default function Inbox() {
         <nav className="w-52 shrink-0 overflow-y-auto border-r bg-gray-50 p-2">
           <button
             className="mb-2 w-full rounded bg-blue-600 px-3 py-2 text-white hover:bg-blue-700"
-            onClick={() => { setComposing(true); setOpen(null); setNotice('') }}
+            onClick={() => { startCompose({}); setOpen(null) }}
           >
             ✏️ New email
           </button>
@@ -161,7 +271,7 @@ export default function Inbox() {
               onClick={() => { setCurrent(m.id); setComposing(false) }}
               className={`flex w-full justify-between rounded px-3 py-2 text-left hover:bg-gray-200 ${m.id === current ? 'bg-gray-200 font-semibold' : ''}`}
             >
-              <span>{m.name}</span>
+              <span>{label(m)}</span>
               {m.unreadEmails > 0 && <span className="text-blue-600">{m.unreadEmails}</span>}
             </button>
           ))}
@@ -202,6 +312,8 @@ export default function Inbox() {
             const email = String(auth.user?.profile.email ?? session.username)
             return (
               <Compose
+                key={composeKey}
+                initial={composeInit}
                 session={session}
                 getToken={() => token.current}
                 draftsId={draftsId}
@@ -221,6 +333,63 @@ export default function Inbox() {
           {!composing && !open && <p className="text-gray-500">Select an email to read it.</p>}
           {!composing && open && (
             <>
+              <div className="mb-4 flex flex-wrap items-center gap-2">
+                {(() => {
+                  const me = String(auth.user?.profile.email ?? session?.username ?? '')
+                  const btn = 'rounded border px-3 py-1 hover:bg-gray-100'
+                  if (currentRole === 'junk') {
+                    // Spam: only safe actions
+                    return (
+                      <>
+                        {roleId('inbox') && (
+                          <button className={btn} onClick={() => moveTo(open.id, roleId('inbox')!, 'Moved to Inbox (not spam)')}>
+                            ✔ Not spam
+                          </button>
+                        )}
+                        <button className={btn} onClick={() => deleteEmail(open.id)}>🗑 Delete</button>
+                      </>
+                    )
+                  }
+                  return (
+                    <>
+                      <button className={btn} onClick={() => startCompose(buildReply(open, me, false))}>↩ Reply</button>
+                      <button className={btn} onClick={() => startCompose(buildReply(open, me, true))}>↩↩ Reply all</button>
+                      <button className={btn} onClick={() => startCompose(buildForward(open))}>➜ Forward</button>
+                      <span className="mx-1 border-l" />
+                      <button className={btn} onClick={() => deleteEmail(open.id)}>🗑 Delete</button>
+                      <button className={btn} onClick={() => markUnread(open.id)}>✉ Mark unread</button>
+                      {roleId('junk') && (
+                        <button className={btn} onClick={() => moveTo(open.id, roleId('junk')!, 'Moved to Spam')}>
+                          ⚠ Spam
+                        </button>
+                      )}
+                      <select
+                        className="rounded border px-2 py-1"
+                        value=""
+                        onChange={(e) => {
+                          const target = mailboxes.find((m) => m.id === e.target.value)
+                          if (target) moveTo(open.id, target.id, `Moved to ${label(target)}`)
+                        }}
+                      >
+                        <option value="">Move to…</option>
+                        {mailboxes
+                          .filter((m) => m.id !== current && m.role !== 'junk') // Spam has its own button
+                          .map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {label(m)}
+                            </option>
+                          ))}
+                      </select>
+                    </>
+                  )
+                })()}
+              </div>
+              {currentRole === 'junk' && (
+                <div className="mb-4 rounded border border-red-300 bg-red-50 p-3 text-red-800">
+                  ⚠ <b>This email was marked as spam.</b> Don't click links, open attachments or reply. If you know the
+                  sender and expected this email, use <b>Not spam</b>. If unsure, ask the IT team or an administrator for support.
+                </div>
+              )}
               <h1 className="mb-2 text-lg font-semibold">{open.subject || '(no subject)'}</h1>
               <div className="mb-4 space-y-0.5 text-gray-600">
                 <div>From: {names(open.from)}</div>
