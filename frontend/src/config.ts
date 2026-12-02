@@ -19,3 +19,8 @@ export const TEXT = {
   appName: 'Office Mail',
   spamHelp: 'If unsure, ask the IT team or an administrator for support.',
 }
+
+export const BRAND = {
+  name: 'Padmatirta OTB',
+  logo: '/logo.svg', // file in frontend/public/ (use '/logo.png' for a PNG logo)
+}

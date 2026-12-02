@@ -1,1 +1,13 @@
 @import "tailwindcss";
+
+/* Brand colors. Main color = brand-800 (#1E40AF). Change these to re-color the whole app. */
+@theme {
+  --color-brand-50: #eff6ff;
+  --color-brand-100: #dbeafe;
+  --color-brand-200: #bfdbfe;
+  --color-brand-500: #3b82f6;
+  --color-brand-600: #2563eb;
+  --color-brand-700: #1d4ed8;
+  --color-brand-800: #1e40af;
+  --color-brand-900: #1e3a8a;
+}

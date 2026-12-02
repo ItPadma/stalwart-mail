@@ -29,7 +29,7 @@ export default function ComposePage() {
 
   return (
     <AppLayout>
-      <article className="min-w-0 flex-1 overflow-y-auto p-6">
+      <article className="min-w-0 flex-1 overflow-y-auto p-4 md:p-6">
         {initial ? (
           <ComposeForm
             key={`${mode}-${id ?? 'new'}`}

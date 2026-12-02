@@ -1,34 +1,45 @@
+import { Archive, FileText, Folder, Inbox, Pencil, Send, ShieldAlert, Trash2, type LucideIcon } from 'lucide-react'
 import { NavLink, useNavigate } from 'react-router'
 import { useMailboxes } from '../hooks/useMail'
 import { useNotice } from '../hooks/useNotice'
 import { folderSlug, label } from '../utils/format'
 
-export default function Sidebar() {
+const ICONS: Record<string, LucideIcon> = { inbox: Inbox, drafts: FileText, sent: Send, archive: Archive, junk: ShieldAlert, trash: Trash2 }
+
+export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const { data: mailboxes = [] } = useMailboxes()
   const navigate = useNavigate()
   const { clear } = useNotice()
 
   return (
-    <nav className="w-52 shrink-0 overflow-y-auto border-r bg-gray-50 p-2">
+    <nav className="h-full w-64 shrink-0 overflow-y-auto border-r bg-gray-50 p-3 lg:w-56">
       <button
-        className="mb-2 w-full rounded bg-blue-600 px-3 py-2 text-white hover:bg-blue-700"
+        className="mb-3 flex w-full items-center justify-center gap-2 rounded-lg bg-brand-800 px-3 py-2.5 font-medium text-white shadow-sm hover:bg-brand-900"
         onClick={() => {
           clear()
+          onNavigate?.()
           navigate('/compose')
         }}
       >
-        ✏️ New email
+        <Pencil size={16} /> New email
       </button>
-      {mailboxes.map((m) => (
-        <NavLink
-          key={m.id}
-          to={`/mail/${folderSlug(m)}`}
-          className={({ isActive }) => `flex justify-between rounded px-3 py-2 hover:bg-gray-200 ${isActive ? 'bg-gray-200 font-semibold' : ''}`}
-        >
-          <span>{label(m)}</span>
-          {m.unreadEmails > 0 && <span className="text-blue-600">{m.unreadEmails}</span>}
-        </NavLink>
-      ))}
+      {mailboxes.map((m) => {
+        const Icon = (m.role && ICONS[m.role]) || Folder
+        return (
+          <NavLink
+            key={m.id}
+            to={`/mail/${folderSlug(m)}`}
+            onClick={onNavigate}
+            className={({ isActive }) =>
+              `mb-0.5 flex items-center gap-3 rounded-lg px-3 py-2 ${isActive ? 'bg-brand-100 font-semibold text-brand-900' : 'text-gray-700 hover:bg-gray-200'}`
+            }
+          >
+            <Icon size={18} className="shrink-0" />
+            <span className="flex-1 truncate">{label(m)}</span>
+            {m.unreadEmails > 0 && <span className="rounded-full bg-brand-800 px-2 text-xs font-semibold text-white">{m.unreadEmails}</span>}
+          </NavLink>
+        )
+      })}
     </nav>
   )
 }

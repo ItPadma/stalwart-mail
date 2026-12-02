@@ -4,6 +4,15 @@ export const MB = 1024 * 1024
 export const mb = (bytes: number) => (bytes / MB).toFixed(1)
 export const sizeText = (bytes: number) => (bytes > MB ? `${mb(bytes)} MB` : `${Math.ceil(bytes / 1024)} KB`)
 export const when = (iso: string) => new Date(iso).toLocaleString()
+// Short date for lists: time if today, "2 Dec" this year, "2 Dec 2025" older
+export function shortDate(iso: string) {
+  const d = new Date(iso)
+  const now = new Date()
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString([], { day: 'numeric', month: 'short' })
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })
+}
+export const firstName = (a: Address[] | null) => (a?.[0] ? a[0].name || a[0].email : '(unknown)')
 export const names = (a: Address[] | null) => a?.map((x) => x.name || x.email).join(', ') || '(unknown)'
 
 // ---- Folders ----

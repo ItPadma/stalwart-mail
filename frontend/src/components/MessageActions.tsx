@@ -1,3 +1,4 @@
+import { Check, Forward, Mail, Reply, ReplyAll, ShieldAlert, Trash2, type LucideIcon } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import { useMailboxes, useRefreshMail } from '../hooks/useMail'
 import { useMailApi } from '../hooks/useMailApi'
@@ -5,7 +6,19 @@ import { useNotice } from '../hooks/useNotice'
 import type { EmailFull, Mailbox } from '../types/mail'
 import { folderSlug, label, roleId } from '../utils/format'
 
-const btn = 'rounded border px-3 py-1 hover:bg-gray-100'
+// Button with icon; the text hides on phones (icon stays, title gives the name)
+function Btn({ icon: Icon, text, onClick, primary }: { icon: LucideIcon; text: string; onClick: () => void; primary?: boolean }) {
+  return (
+    <button
+      title={text}
+      onClick={onClick}
+      className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 ${primary ? 'border-brand-800 bg-brand-800 text-white hover:bg-brand-900' : 'hover:bg-gray-100'}`}
+    >
+      <Icon size={16} />
+      <span className="hidden sm:inline">{text}</span>
+    </button>
+  )
+}
 
 export default function MessageActions({ email, mailbox }: { email: EmailFull; mailbox: Mailbox }) {
   const { api } = useMailApi()
@@ -45,27 +58,23 @@ export default function MessageActions({ email, mailbox }: { email: EmailFull; m
     // Spam: only safe actions
     return (
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        {inbox && (
-          <button className={btn} onClick={() => run(() => api!.move(email.id, inbox.id), 'Moved to Inbox (not spam)')}>
-            ✔ Not spam
-          </button>
-        )}
-        <button className={btn} onClick={remove}>🗑 Delete</button>
+        {inbox && <Btn icon={Check} text="Not spam" primary onClick={() => run(() => api!.move(email.id, inbox.id), 'Moved to Inbox (not spam)')} />}
+        <Btn icon={Trash2} text="Delete" onClick={remove} />
       </div>
     )
   }
 
   return (
     <div className="mb-4 flex flex-wrap items-center gap-2">
-      <button className={btn} onClick={() => compose('reply')}>↩ Reply</button>
-      <button className={btn} onClick={() => compose('replyAll')}>↩↩ Reply all</button>
-      <button className={btn} onClick={() => compose('forward')}>➜ Forward</button>
-      <span className="mx-1 border-l" />
-      <button className={btn} onClick={remove}>🗑 Delete</button>
-      <button className={btn} onClick={() => run(() => api!.setSeen(email.id, false), 'Marked as unread')}>✉ Mark unread</button>
-      {junk && <button className={btn} onClick={() => moveTo(junk)}>⚠ Spam</button>}
+      <Btn icon={Reply} text="Reply" primary onClick={() => compose('reply')} />
+      <Btn icon={ReplyAll} text="Reply all" onClick={() => compose('replyAll')} />
+      <Btn icon={Forward} text="Forward" onClick={() => compose('forward')} />
+      <span className="mx-1 hidden h-6 border-l sm:inline" />
+      <Btn icon={Trash2} text="Delete" onClick={remove} />
+      <Btn icon={Mail} text="Mark unread" onClick={() => run(() => api!.setSeen(email.id, false), 'Marked as unread')} />
+      {junk && <Btn icon={ShieldAlert} text="Spam" onClick={() => moveTo(junk)} />}
       <select
-        className="rounded border px-2 py-1"
+        className="rounded-lg border px-2 py-1.5"
         value=""
         onChange={(e) => {
           const target = mailboxes.find((m) => m.id === e.target.value)
