@@ -12,9 +12,9 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const { clear } = useNotice()
 
   return (
-    <nav className="h-full w-64 shrink-0 overflow-y-auto border-r bg-gray-50 p-3 lg:w-56">
+    <nav className="h-full w-64 shrink-0 overflow-y-auto bg-gray-50 p-3 lg:w-56">
       <button
-        className="mb-3 flex w-full items-center justify-center gap-2 rounded-lg bg-brand-800 px-3 py-2.5 font-medium text-white shadow-sm hover:bg-brand-900"
+        className="mb-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-brand-800 px-3 py-2.5 font-medium text-white shadow-sm hover:bg-brand-900"
         onClick={() => {
           clear()
           onNavigate?.()
@@ -31,7 +31,7 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             to={`/mail/${folderSlug(m)}`}
             onClick={onNavigate}
             className={({ isActive }) =>
-              `mb-0.5 flex items-center gap-3 rounded-lg px-3 py-2 ${isActive ? 'bg-brand-100 font-semibold text-brand-900' : 'text-gray-700 hover:bg-gray-200'}`
+              `mb-0.5 flex items-center gap-3 rounded-full px-3 py-2 transition-colors duration-150 ${isActive ? 'bg-brand-100 font-semibold text-brand-900' : 'text-gray-700 hover:bg-gray-100'}`
             }
           >
             <Icon size={18} className="shrink-0" />

@@ -1,15 +1,14 @@
-import { AlertTriangle, ArrowLeft, Download, Paperclip, ShieldAlert, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, Download, Paperclip, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router'
 import { OWN_DOMAIN, TEXT } from '../config'
-import { useEmail, useRefreshMail } from '../hooks/useMail'
+import { useEmail, useMarkSeen } from '../hooks/useMail'
 import { useMailApi } from '../hooks/useMailApi'
 import { useNotice } from '../hooks/useNotice'
 import type { Attachment, Mailbox } from '../types/mail'
-import { bodyText, firstName, folderSlug, htmlOf, isInlineImage, label, names, sizeText, when } from '../utils/format'
+import { bodyText, firstName, htmlOf, isInlineImage, names, sizeText, when } from '../utils/format'
 import Avatar from './Avatar'
 import { sanitizeEmail } from '../utils/sanitize'
-import MessageActions from './MessageActions'
+import MessageToolbar, { ReplyBar } from './MessageActions'
 import SafeHtml from './SafeHtml'
 
 type Props = { id: string; mailbox: Mailbox; backTo?: string; backLabel?: string }
@@ -17,7 +16,7 @@ type Props = { id: string; mailbox: Mailbox; backTo?: string; backLabel?: string
 export default function MessageView({ id, mailbox, backTo, backLabel }: Props) {
   const { api } = useMailApi()
   const { data: email, isLoading, error } = useEmail(id)
-  const refresh = useRefreshMail()
+  const markSeen = useMarkSeen()
   const { fail } = useNotice()
   const [showImages, setShowImages] = useState(false)
   const [cidUrls, setCidUrls] = useState<Record<string, string>>({})
@@ -26,7 +25,7 @@ export default function MessageView({ id, mailbox, backTo, backLabel }: Props) {
   // Mark as read when opened
   useEffect(() => {
     if (!api || !email || email.keywords?.$seen) return
-    api.setSeen(email.id, true).then(refresh).catch(() => {})
+    markSeen(email.id, true).catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, email?.id])
 
@@ -71,7 +70,14 @@ export default function MessageView({ id, mailbox, backTo, backLabel }: Props) {
     }
   }
 
-  if (isLoading) return <p className="text-gray-500">Opening…</p>
+  if (isLoading)
+    return (
+      <div className="mx-auto max-w-4xl space-y-3 pt-2">
+        <div className="h-6 w-2/3 animate-shimmer rounded-lg bg-[linear-gradient(90deg,#f3f4f6_25%,#e5e7eb_45%,#f3f4f6_65%)] bg-[length:400%_100%]" />
+        <div className="h-4 w-1/3 animate-shimmer rounded-lg bg-[linear-gradient(90deg,#f3f4f6_25%,#e5e7eb_45%,#f3f4f6_65%)] bg-[length:400%_100%]" />
+        <div className="h-40 animate-shimmer rounded-xl bg-[linear-gradient(90deg,#f3f4f6_25%,#e5e7eb_45%,#f3f4f6_65%)] bg-[length:400%_100%]" />
+      </div>
+    )
   if (error) return <p className="text-red-600">{String(error)}</p>
   if (!email) return <p className="text-gray-500">This email no longer exists.</p>
 
@@ -80,14 +86,11 @@ export default function MessageView({ id, mailbox, backTo, backLabel }: Props) {
   const sender = email.from?.[0]
 
   return (
-    <div className="mx-auto max-w-4xl">
-      <Link to={backTo ?? `/mail/${folderSlug(mailbox)}`} className="mb-3 inline-flex items-center gap-1 text-brand-800 md:hidden">
-        <ArrowLeft size={16} /> Back to {backLabel ?? label(mailbox)}
-      </Link>
-      <MessageActions email={email} mailbox={mailbox} backTo={backTo} />
+    <div className="mx-auto max-w-4xl animate-slide-in-right pt-1 md:animate-fade-up">
+      <MessageToolbar email={email} mailbox={mailbox} backTo={backTo} backLabel={backLabel} />
 
       {isSpam && (
-        <div className="mb-4 flex gap-2 rounded-lg border border-red-300 bg-red-50 p-3 text-red-800">
+        <div className="mb-4 flex gap-2 rounded-xl bg-red-50 p-3 text-red-800">
           <ShieldAlert size={18} className="mt-0.5 shrink-0" />
           <div>
             <b>This email was marked as spam.</b> Don't click links, open attachments or reply. If you know the sender and
@@ -96,7 +99,7 @@ export default function MessageView({ id, mailbox, backTo, backLabel }: Props) {
         </div>
       )}
       {!isSpam && external && (
-        <div className="mb-4 flex gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-900">
+        <div className="mb-4 flex gap-2 rounded-xl bg-amber-50 p-3 text-amber-900">
           <AlertTriangle size={18} className="mt-0.5 shrink-0" />
           <div>
             <b>External sender.</b> This email comes from outside the company. Be careful with links and attachments,
@@ -124,13 +127,13 @@ export default function MessageView({ id, mailbox, backTo, backLabel }: Props) {
           {files.map((a, i) => (
             <li key={i} className="max-w-full">
               {isSpam ? (
-                <span className="inline-flex max-w-full items-center gap-2 rounded-lg border px-3 py-1.5 text-gray-500">
+                <span className="inline-flex max-w-full items-center gap-2 rounded-xl bg-gray-50 px-3 py-2 text-gray-500">
                   <Paperclip size={14} className="shrink-0" />
                   <span className="truncate">{a.name || 'attachment'}</span> ({sizeText(a.size)})
                 </span>
               ) : (
                 <button
-                  className="inline-flex max-w-full items-center gap-2 rounded-lg border px-3 py-1.5 hover:bg-gray-100"
+                  className="inline-flex max-w-full items-center gap-2 rounded-xl bg-gray-50 px-3 py-2 hover:bg-gray-100"
                   title="Download"
                   onClick={() => download(a)}
                 >
@@ -145,19 +148,21 @@ export default function MessageView({ id, mailbox, backTo, backLabel }: Props) {
       )}
 
       {safe && safe.blocked > 0 && !showImages && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-gray-50 px-3 py-2 text-gray-700">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-gray-50 px-3 py-2 text-gray-700">
           <span className="flex items-center gap-2">
             <ShieldCheck size={16} className="text-brand-800" /> {safe.blocked} remote image(s) blocked to protect your privacy.
           </span>
-          <button className="rounded-lg border bg-white px-3 py-1 hover:bg-gray-100" onClick={() => setShowImages(true)}>
+          <button className="rounded-full bg-white px-3 py-1 shadow-sm ring-1 ring-black/5 hover:bg-gray-100" onClick={() => setShowImages(true)}>
             Show images
           </button>
         </div>
       )}
 
-      <div className="border-t pt-4">
+      <div className="border-t border-gray-100 pt-4">
         {safe ? <SafeHtml html={safe.html} /> : <pre className="whitespace-pre-wrap break-words font-sans">{bodyText(email)}</pre>}
       </div>
+
+      {!isSpam && <ReplyBar email={email} mailbox={mailbox} />}
     </div>
   )
 }

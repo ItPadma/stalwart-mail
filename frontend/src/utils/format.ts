@@ -12,6 +12,18 @@ export function shortDate(iso: string) {
   if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString([], { day: 'numeric', month: 'short' })
   return d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })
 }
+// Group name for the list: Today, Yesterday, Last 7 days, Earlier this month, then "November 2026"
+export function dateGroup(iso: string) {
+  const d = new Date(iso)
+  const now = new Date()
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  const days = Math.round((day(now) - day(d)) / 86400000)
+  if (days <= 0) return 'Today'
+  if (days === 1) return 'Yesterday'
+  if (days < 7) return 'Last 7 days'
+  if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()) return 'Earlier this month'
+  return d.toLocaleDateString([], { month: 'long', year: 'numeric' })
+}
 export const firstName = (a: Address[] | null) => (a?.[0] ? a[0].name || a[0].email : '(unknown)')
 export const names = (a: Address[] | null) => a?.map((x) => x.name || x.email).join(', ') || '(unknown)'
 

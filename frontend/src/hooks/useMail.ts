@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo } from 'react'
 import { parseSearch } from '../utils/search'
 import { useMailApi } from './useMailApi'
@@ -11,9 +11,20 @@ export function useMailboxes() {
   return useQuery({ queryKey: ['mailboxes'], queryFn: () => api!.getMailboxes(), enabled: !!api, refetchInterval: 60_000 })
 }
 
+// Folder list, loaded page by page (endless scrolling)
 export function useEmails(mailboxId?: string) {
   const { api } = useMailApi()
-  return useQuery({ queryKey: ['emails', mailboxId], queryFn: () => api!.getEmails(mailboxId!), enabled: !!api && !!mailboxId, refetchInterval: 60_000 })
+  return useInfiniteQuery({
+    queryKey: ['emails', mailboxId],
+    queryFn: ({ pageParam }) => api!.getEmails(mailboxId!, pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (last) => {
+      const next = last.position + last.list.length
+      return next < last.total ? next : undefined
+    },
+    enabled: !!api && !!mailboxId,
+    refetchInterval: 60_000,
+  })
 }
 
 export function useEmail(id?: string) {
@@ -34,5 +45,19 @@ export function useRefreshMail() {
     qc.invalidateQueries({ queryKey: ['mailboxes'] })
     qc.invalidateQueries({ queryKey: ['emails'] })
     qc.invalidateQueries({ queryKey: ['search'] })
+  }
+}
+
+// Mark read/unread, used by the list and the opened email (same behaviour everywhere)
+export function useMarkSeen() {
+  const { api } = useMailApi()
+  const qc = useQueryClient()
+  const refresh = useRefreshMail()
+  return async (id: string, seen: boolean) => {
+    await api!.setSeen(id, seen)
+    qc.setQueryData(['email', id], (old: { keywords?: Record<string, boolean> } | null | undefined) =>
+      old ? { ...old, keywords: { ...old.keywords, $seen: seen } } : old,
+    )
+    refresh()
   }
 }

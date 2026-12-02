@@ -1,5 +1,7 @@
 import { ArrowLeft, Menu, Search } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
+import { MobileBarContext } from '../hooks/useMobileBar'
+import { usePresence } from '../hooks/usePresence'
 import { BRAND } from '../config'
 import { useNotice } from '../hooks/useNotice'
 import Notices from './Notices'
@@ -14,22 +16,26 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   const { clear } = useNotice()
   const [menuOpen, setMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false) // phone only
+  const [barTarget, setBarTarget] = useState<HTMLDivElement | null>(null)
+  const [barActive, setBarActive] = useState(false) // an opened email uses the phone top bar
+  const drawer = usePresence(menuOpen, 220)
 
   return (
+    <MobileBarContext.Provider value={{ target: barTarget, setActive: setBarActive }}>
     <div className="flex h-dvh flex-col bg-white text-sm text-gray-900">
       <header className="flex h-14 shrink-0 items-center gap-2 bg-brand-800 px-3 text-white">
         {searchOpen ? (
           // Phone search mode: ← + search field
-          <>
+          <div className="flex min-w-0 flex-1 animate-fade-in items-center gap-2">
             <button className="rounded p-1.5 hover:bg-white/10" aria-label="Close search" onClick={() => setSearchOpen(false)}>
               <ArrowLeft size={22} />
             </button>
             <div className="min-w-0 flex-1">
               <SearchBox autoFocus onDone={() => setSearchOpen(false)} />
             </div>
-          </>
+          </div>
         ) : (
-          <>
+          <div className={`min-w-0 flex-1 items-center gap-2 ${barActive ? 'hidden md:flex' : 'flex'}`}>
             <button className="rounded p-1.5 hover:bg-white/10 lg:hidden" aria-label="Folders" onClick={() => setMenuOpen(true)}>
               <Menu size={22} />
             </button>
@@ -46,8 +52,10 @@ export default function AppLayout({ children }: { children: ReactNode }) {
               </button>
               <ProfileMenu />
             </div>
-          </>
+          </div>
         )}
+        {/* Phone: an opened email puts its actions here (← delete read more) */}
+        <div ref={setBarTarget} className={!searchOpen && barActive ? 'flex min-w-0 flex-1 items-center gap-1 md:hidden' : 'hidden'} />
       </header>
 
       <Notices />
@@ -58,10 +66,10 @@ export default function AppLayout({ children }: { children: ReactNode }) {
           <Sidebar />
         </div>
 
-        {/* Phone/tablet: slide-in drawer */}
-        {menuOpen && (
+        {/* Phone/tablet: slide-in drawer (animates in and out) */}
+        {drawer.mounted && (
           <div className="fixed inset-0 z-40 flex lg:hidden">
-            <div className="flex h-full shadow-xl">
+            <div className={`flex h-full shadow-xl transition-transform duration-200 ease-out ${drawer.visible ? 'translate-x-0' : '-translate-x-full'}`}>
               <Sidebar
                 onNavigate={() => {
                   setMenuOpen(false)
@@ -69,12 +77,17 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                 }}
               />
             </div>
-            <button className="flex-1 bg-black/30" aria-label="Close folders" onClick={() => setMenuOpen(false)} />
+            <button
+              className={`flex-1 bg-black/30 transition-opacity duration-200 ${drawer.visible ? 'opacity-100' : 'opacity-0'}`}
+              aria-label="Close folders"
+              onClick={() => setMenuOpen(false)}
+            />
           </div>
         )}
 
         {children}
       </div>
     </div>
+    </MobileBarContext.Provider>
   )
 }

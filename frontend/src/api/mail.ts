@@ -38,12 +38,17 @@ export function createMailApi(getToken: () => string, session: Session) {
       return sortMailboxes(res.list)
     },
 
-    async getEmails(mailboxId: string): Promise<EmailSummary[]> {
+    // One page of a folder (newest first). position = how many to skip.
+    async getEmails(mailboxId: string, position = 0): Promise<{ list: EmailSummary[]; total: number; position: number }> {
       const res = await call([
-        ['Email/query', { accountId, filter: { inMailbox: mailboxId }, sort: [{ property: 'receivedAt', isAscending: false }], limit: LIMITS.listSize }, 'q'],
+        [
+          'Email/query',
+          { accountId, filter: { inMailbox: mailboxId }, sort: [{ property: 'receivedAt', isAscending: false }], position, limit: LIMITS.listSize, calculateTotal: true },
+          'q',
+        ],
         ['Email/get', { accountId, '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: SUMMARY_PROPS }, 'g'],
       ])
-      return res[1][1].list
+      return { list: res[1][1].list, total: res[0][1].total ?? 0, position }
     },
 
     // Search all folders (filter built by utils/search.ts), newest first
@@ -72,6 +77,18 @@ export function createMailApi(getToken: () => string, session: Session) {
 
     async destroy(id: string) {
       await call([['Email/set', { accountId, destroy: [id] }, 'd']])
+    },
+
+    // Permanently delete every email in one folder (used for "Empty now" in Deleted Items / Spam)
+    async emptyFolder(mailboxId: string): Promise<number> {
+      let deleted = 0
+      for (;;) {
+        const [[, q]] = await call([['Email/query', { accountId, filter: { inMailbox: mailboxId }, limit: 200 }, 'q']])
+        const ids: string[] = q.ids ?? []
+        if (ids.length === 0) return deleted
+        await call([['Email/set', { accountId, destroy: ids }, 'd']])
+        deleted += ids.length
+      }
     },
 
     download(a: Attachment) {

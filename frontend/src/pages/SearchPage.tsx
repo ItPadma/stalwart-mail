@@ -31,8 +31,8 @@ export default function SearchPage() {
 
   return (
     <AppLayout>
-      <section className={`w-full shrink-0 overflow-y-auto border-r md:w-80 xl:w-96 ${emailId ? 'hidden md:block' : 'block'}`}>
-        <div className="border-b bg-gray-50 px-4 py-2 text-gray-600">{summary}</div>
+      <section className={`w-full shrink-0 overflow-y-auto border-r border-gray-100 bg-gray-50 md:w-80 xl:w-96 ${emailId ? 'hidden md:block' : 'block'}`}>
+        <div className="border-b border-gray-200 bg-white px-4 py-3 text-gray-600">{summary}</div>
         {error && <p className="p-4 text-red-600">{String(error)}</p>}
         {valid && (
           <EmailList
@@ -53,7 +53,7 @@ export default function SearchPage() {
         {emailId && selectedBox ? (
           <MessageView key={emailId} id={emailId} mailbox={selectedBox} backTo={`/search${qs}`} backLabel="results" />
         ) : (
-          <div className="mt-10 text-center text-gray-400">
+          <div className="flex h-full flex-col items-center justify-center text-center text-gray-400">
             <p>Select a result to read it.</p>
             <p className="mt-4 text-xs">
               Tips: <code>from:budi</code> · <code>to:sari</code> · <code>subject:"monthly report"</code> · <code>has:attachment</code> ·{' '}

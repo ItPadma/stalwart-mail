@@ -96,10 +96,10 @@ export default function ComposeForm({ initial, onSent, onCancel }: { initial: Co
     }
   }
 
-  const row = 'flex items-center gap-2 border-b px-1 py-2'
+  const row = 'flex items-center gap-2 border-b border-gray-100 px-1 py-2'
   const input = 'min-w-0 flex-1 bg-transparent py-1 outline-none'
   return (
-    <div className="mx-auto flex h-full max-w-4xl flex-col">
+    <div className="mx-auto flex h-full max-w-4xl animate-fade-up flex-col">
       <h1 className="mb-2 text-lg font-semibold">{TITLES[initial.mode]}</h1>
       <div className={row}>
         <span className="w-16 shrink-0 text-gray-500">To</span>
@@ -114,7 +114,7 @@ export default function ComposeForm({ initial, onSent, onCancel }: { initial: Co
         <input className={input} value={subject} onChange={(e) => setSubject(e.target.value)} />
       </div>
       <textarea
-        className="my-3 min-h-48 flex-1 resize-none rounded-lg border p-3 outline-none focus:border-brand-500"
+        className="my-3 min-h-48 flex-1 resize-none rounded-xl bg-gray-50 p-3 outline-none focus:bg-white focus:ring-2 focus:ring-brand-100"
         placeholder="Write your message…"
         value={body}
         onChange={(e) => setBody(e.target.value)}
@@ -123,7 +123,7 @@ export default function ComposeForm({ initial, onSent, onCancel }: { initial: Co
       {count > 0 && (
         <ul className="mb-3 flex flex-wrap gap-2">
           {existing.map((f, i) => (
-            <li key={`e${i}`} className="flex max-w-full items-center gap-2 rounded-lg border bg-gray-50 px-3 py-1.5">
+            <li key={`e${i}`} className="flex max-w-full items-center gap-2 rounded-xl bg-gray-100 px-3 py-1.5">
               <Paperclip size={14} className="shrink-0 text-gray-500" />
               <span className="truncate">{f.name || 'attachment'}</span>
               <span className="shrink-0 text-gray-500">({mb(f.size)} MB)</span>
@@ -133,7 +133,7 @@ export default function ComposeForm({ initial, onSent, onCancel }: { initial: Co
             </li>
           ))}
           {files.map((f, i) => (
-            <li key={`f${i}`} className="flex max-w-full items-center gap-2 rounded-lg border px-3 py-1.5">
+            <li key={`f${i}`} className="flex max-w-full items-center gap-2 rounded-xl bg-gray-50 px-3 py-1.5">
               <Paperclip size={14} className="shrink-0 text-gray-500" />
               <span className="truncate">{f.name}</span>
               <span className="shrink-0 text-gray-500">({mb(f.size)} MB)</span>
@@ -151,13 +151,13 @@ export default function ComposeForm({ initial, onSent, onCancel }: { initial: Co
       <div className="flex flex-wrap items-center gap-2 pb-2">
         <button
           disabled={busy}
-          className="flex items-center gap-2 rounded-lg bg-brand-800 px-5 py-2 font-medium text-white hover:bg-brand-900 disabled:opacity-50"
+          className="flex items-center gap-2 rounded-full bg-brand-800 px-5 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-50"
           onClick={send}
         >
           {busy ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
           {busy ? 'Sending…' : 'Send'}
         </button>
-        <label className="flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 hover:bg-gray-100" title="Attach files">
+        <label className="flex cursor-pointer items-center gap-2 rounded-full px-3 py-2.5 text-gray-700 hover:bg-gray-100" title="Attach files">
           <Paperclip size={16} />
           <span className="hidden sm:inline">Attach</span>
           <input
@@ -173,7 +173,7 @@ export default function ComposeForm({ initial, onSent, onCancel }: { initial: Co
         <span className="text-xs text-gray-500">
           {count}/{LIMITS.maxFiles} files · {mb(total)} MB · max {Math.floor(maxFile / MB)} MB each
         </span>
-        <button disabled={busy} className="ml-auto rounded-lg px-3 py-2 text-gray-600 hover:bg-gray-100" onClick={onCancel}>
+        <button disabled={busy} className="ml-auto rounded-full px-4 py-2.5 text-gray-600 hover:bg-gray-100" onClick={onCancel}>
           Discard
         </button>
       </div>
