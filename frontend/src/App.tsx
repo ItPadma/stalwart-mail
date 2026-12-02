@@ -1,27 +1,50 @@
-import { Navigate, Route, Routes } from 'react-router'
+import { useEffect, type ReactNode } from 'react'
 import { useAuth } from 'react-oidc-context'
+import { Navigate, Route, Routes } from 'react-router'
 import { BRAND } from './config'
 import { NoticeProvider } from './hooks/useNotice'
 import ComposePage from './pages/ComposePage'
 import MailPage from './pages/MailPage'
 
+// Blue screen with the logo, used while signing in (looks like the login page)
+function BrandScreen({ children }: { children: ReactNode }) {
+  return (
+    <div className="grid h-dvh place-items-center bg-brand-800 p-6 text-white">
+      <div className="flex w-full max-w-sm flex-col items-center gap-4 text-center">
+        <img src={BRAND.logo} alt="" className="h-16 w-16 rounded-2xl bg-white p-1 shadow-lg" />
+        <div className="text-xl font-semibold">{BRAND.name}</div>
+        {children}
+      </div>
+    </div>
+  )
+}
+
 export default function App() {
   const auth = useAuth()
+  const needsLogin = !auth.isLoading && !auth.isAuthenticated && !auth.error && !auth.activeNavigator
 
-  if (auth.isLoading) return <p className="p-6">Loading…</p>
-  if (auth.error) return <p className="p-6 text-red-600">Login error: {auth.error.message}</p>
+  // Go straight to the login page (no extra "Sign in" click)
+  useEffect(() => {
+    if (needsLogin) auth.signinRedirect()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needsLogin])
+
+  if (auth.error) {
+    return (
+      <BrandScreen>
+        <p className="text-brand-100">Sign-in failed: {auth.error.message}</p>
+        <button className="w-full rounded-lg bg-white px-4 py-2.5 font-medium text-brand-800 hover:bg-brand-50" onClick={() => auth.signinRedirect()}>
+          Try again
+        </button>
+      </BrandScreen>
+    )
+  }
+
   if (!auth.isAuthenticated) {
     return (
-      <div className="grid h-dvh place-items-center bg-brand-800 p-6">
-        <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-2xl bg-white p-8 text-center shadow-xl">
-          <img src={BRAND.logo} alt="" className="h-16 w-16" />
-          <h1 className="text-xl font-semibold">{BRAND.name}</h1>
-          <p className="text-sm text-gray-500">Sign in to read and send your email.</p>
-          <button className="w-full rounded-lg bg-brand-800 px-4 py-2.5 font-medium text-white hover:bg-brand-900" onClick={() => auth.signinRedirect()}>
-            Sign in
-          </button>
-        </div>
-      </div>
+      <BrandScreen>
+        <div className="h-8 w-8 animate-spin rounded-full border-4 border-white/30 border-t-white" aria-label="Loading" />
+      </BrandScreen>
     )
   }
 

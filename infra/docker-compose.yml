@@ -37,6 +37,8 @@ services:
     image: quay.io/keycloak/keycloak:26.8.2
     command: start-dev          # development mode, laptop testing only
     restart: unless-stopped
+    volumes:
+      - ../keycloak-theme/dist_keycloak/keycloak-theme-for-kc-all-other-versions.jar:/opt/keycloak/providers/office-mail-theme.jar:ro
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
