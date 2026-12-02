@@ -1,0 +1,21 @@
+// One place for settings. Later, limits will come from the super-admin Limits page.
+
+export const OWN_DOMAIN = 'company.test'
+
+export const OIDC = {
+  authority: 'https://auth.company.test/realms/company',
+  clientId: 'mail-web',
+}
+
+export const LIMITS = {
+  maxFiles: 10,
+  maxFileMB: 35,
+  externalWarnMB: 20, // warn when sending more than this to outside addresses
+  listSize: 50, // emails per folder page
+  maxBodyBytes: 1048576, // email text loaded when opening (attachments load only on click)
+}
+
+export const TEXT = {
+  appName: 'Office Mail',
+  spamHelp: 'If unsure, ask the IT team or an administrator for support.',
+}

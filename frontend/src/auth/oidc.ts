@@ -1,11 +1,13 @@
 import { WebStorageStateStore } from 'oidc-client-ts'
+import { OIDC } from '../config'
 
 export const oidcConfig = {
-  authority: 'https://auth.company.test/realms/company',
-  client_id: 'mail-web',
+  authority: OIDC.authority,
+  client_id: OIDC.clientId,
   redirect_uri: window.location.origin + '/',
   post_logout_redirect_uri: window.location.origin + '/',
   scope: 'openid profile email',
   userStore: new WebStorageStateStore({ store: window.sessionStorage }),
-  onSigninCallback: () => window.history.replaceState({}, document.title, window.location.pathname),
+  // Remove ?code=... from the address bar after login
+  onSigninCallback: () => window.history.replaceState({}, document.title, '/'),
 }

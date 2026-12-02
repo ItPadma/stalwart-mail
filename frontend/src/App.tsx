@@ -1,5 +1,8 @@
+import { Navigate, Route, Routes } from 'react-router'
 import { useAuth } from 'react-oidc-context'
-import Inbox from './Inbox'
+import { NoticeProvider } from './hooks/useNotice'
+import ComposePage from './pages/ComposePage'
+import MailPage from './pages/MailPage'
 
 export default function App() {
   const auth = useAuth()
@@ -15,5 +18,15 @@ export default function App() {
       </div>
     )
   }
-  return <Inbox />
+
+  return (
+    <NoticeProvider>
+      <Routes>
+        <Route path="/mail/:folder" element={<MailPage />} />
+        <Route path="/mail/:folder/:emailId" element={<MailPage />} />
+        <Route path="/compose" element={<ComposePage />} />
+        <Route path="*" element={<Navigate to="/mail/inbox" replace />} />
+      </Routes>
+    </NoticeProvider>
+  )
 }

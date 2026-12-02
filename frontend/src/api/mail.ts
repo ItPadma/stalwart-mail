@@ -1,0 +1,131 @@
+// Mail actions used by the screens. Each function is one clear job.
+import { LIMITS } from '../config'
+import type { Attachment, EmailFull, EmailSummary, Mailbox } from '../types/mail'
+import { sortMailboxes } from '../utils/format'
+import { downloadBlob, getIdentityId, jmap, mailAccountId, uploadBlob, type MethodCall, type Session } from './jmap'
+
+export type SendInput = {
+  fromEmail: string
+  fromName: string
+  to: string[]
+  cc: string[]
+  subject: string
+  body: string
+  files: File[] // new files to upload
+  existing: Pick<Attachment, 'blobId' | 'name' | 'type'>[] // files already on the server (forward)
+  inReplyTo?: string[]
+  references?: string[]
+  originalId?: string // email we reply to / forward
+  originalKeyword?: '$answered' | '$forwarded'
+  draftsId: string
+  sentId: string
+}
+
+const SUMMARY_PROPS = ['from', 'subject', 'receivedAt', 'preview', 'keywords', 'hasAttachment']
+const FULL_PROPS = [...SUMMARY_PROPS, 'to', 'cc', 'replyTo', 'messageId', 'references', 'textBody', 'htmlBody', 'bodyValues', 'attachments']
+
+export function createMailApi(getToken: () => string, session: Session) {
+  const accountId = mailAccountId(session)
+  const call = (calls: MethodCall[]) => jmap(getToken(), session, calls)
+
+  return {
+    session,
+
+    async getMailboxes(): Promise<Mailbox[]> {
+      const [[, res]] = await call([
+        ['Mailbox/get', { accountId, ids: null, properties: ['name', 'role', 'unreadEmails', 'totalEmails', 'sortOrder'] }, 'm'],
+      ])
+      return sortMailboxes(res.list)
+    },
+
+    async getEmails(mailboxId: string): Promise<EmailSummary[]> {
+      const res = await call([
+        ['Email/query', { accountId, filter: { inMailbox: mailboxId }, sort: [{ property: 'receivedAt', isAscending: false }], limit: LIMITS.listSize }, 'q'],
+        ['Email/get', { accountId, '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: SUMMARY_PROPS }, 'g'],
+      ])
+      return res[1][1].list
+    },
+
+    async getEmail(id: string): Promise<EmailFull | null> {
+      const [[, res]] = await call([
+        ['Email/get', { accountId, ids: [id], properties: FULL_PROPS, fetchTextBodyValues: true, fetchHTMLBodyValues: true, maxBodyValueBytes: LIMITS.maxBodyBytes }, 'g'],
+      ])
+      return res.list[0] ?? null
+    },
+
+    async setSeen(id: string, seen: boolean) {
+      await call([['Email/set', { accountId, update: { [id]: { 'keywords/$seen': seen ? true : null } } }, 's']])
+    },
+
+    async move(id: string, mailboxId: string) {
+      await call([['Email/set', { accountId, update: { [id]: { mailboxIds: { [mailboxId]: true } } } }, 'm']])
+    },
+
+    async destroy(id: string) {
+      await call([['Email/set', { accountId, destroy: [id] }, 'd']])
+    },
+
+    download(a: Attachment) {
+      return downloadBlob(getToken(), session, a.blobId, a.name || 'attachment', a.type)
+    },
+
+    async send(input: SendInput, onStatus: (text: string) => void) {
+      const attachments = input.existing.map((f) => ({
+        blobId: f.blobId,
+        type: f.type || 'application/octet-stream',
+        name: f.name || 'attachment',
+        disposition: 'attachment',
+      }))
+      for (let i = 0; i < input.files.length; i++) {
+        const f = input.files[i]
+        onStatus(`Uploading ${i + 1}/${input.files.length}: ${f.name}…`)
+        const blob = await uploadBlob(getToken(), session, f)
+        attachments.push({ blobId: blob.blobId, type: f.type || 'application/octet-stream', name: f.name, disposition: 'attachment' })
+      }
+
+      onStatus('Sending…')
+      const identityId = await getIdentityId(getToken(), session, input.fromEmail, input.fromName)
+      const calls: MethodCall[] = [
+        [
+          'Email/set',
+          {
+            accountId,
+            create: {
+              draft: {
+                mailboxIds: { [input.draftsId]: true },
+                keywords: { $draft: true, $seen: true },
+                from: [{ name: input.fromName, email: input.fromEmail }],
+                to: input.to.map((email) => ({ email })),
+                ...(input.cc.length ? { cc: input.cc.map((email) => ({ email })) } : {}),
+                subject: input.subject,
+                ...(input.inReplyTo?.length ? { inReplyTo: input.inReplyTo } : {}),
+                ...(input.references?.length ? { references: input.references } : {}),
+                bodyValues: { body: { value: input.body } },
+                textBody: [{ partId: 'body', type: 'text/plain' }],
+                attachments,
+              },
+            },
+          },
+          'c',
+        ],
+        [
+          'EmailSubmission/set',
+          {
+            accountId,
+            create: { send: { emailId: '#draft', identityId } },
+            onSuccessUpdateEmail: {
+              '#send': { [`mailboxIds/${input.draftsId}`]: null, [`mailboxIds/${input.sentId}`]: true, 'keywords/$draft': null },
+            },
+          },
+          's',
+        ],
+      ]
+      if (input.originalId && input.originalKeyword) {
+        calls.push(['Email/set', { accountId, update: { [input.originalId]: { [`keywords/${input.originalKeyword}`]: true } } }, 'o'])
+      }
+      await call(calls)
+    },
+  }
+}
+
+export type MailApi = ReturnType<typeof createMailApi>
