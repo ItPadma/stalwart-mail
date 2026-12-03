@@ -66,6 +66,7 @@ services:
       STALWART_URL: http://stalwart:8080
       STALWART_API_KEY: ${STALWART_API_KEY}
       NODE_EXTRA_CA_CERTS: /certs/ca.crt               # ← new: trust our test CA
+      MTA_HOOK_SECRET: ${MTA_HOOK_SECRET}
     volumes:
       - admin-audit:/data
       - ./nginx/certs/ca.crt:/certs/ca.crt:ro          # ← new: trust our test CA
