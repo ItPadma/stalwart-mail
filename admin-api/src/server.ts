@@ -2,6 +2,8 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { authenticate } from './auth.js'
 import { cfg } from './config.js'
 import { downloadExport } from './routes/export.js'
+import { canSend, mtaHook } from './routes/mtahook.js'
+import { shared } from './routes/shared.js'
 import { staff } from './routes/staff.js'
 
 const app = express()
@@ -14,11 +16,16 @@ app.get('/admin-api/health', (_req, res) => res.json({ ok: true }))
 // Mailbox export download: protected by a one-time link instead of a login token (see routes/export.ts)
 app.get('/admin-api/export/:token', downloadExport)
 
+// Stalwart asks here who may send to a group account (protected by MTA_HOOK_SECRET, see routes/mtahook.ts)
+app.post('/admin-api/mta-hook', mtaHook)
+
 // Everything else needs a valid admin login
 const api = express.Router()
 api.use(authenticate)
 api.get('/me', (_req, res) => res.json(res.locals.admin))
+api.post('/mail/can-send', canSend) // any signed-in staff member: only answers allowed / not allowed
 api.use('/staff', staff)
+api.use('/shared', shared)
 app.use('/admin-api', api)
 
 // Errors: log the details, send a short message

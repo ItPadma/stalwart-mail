@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router'
 import { useMailboxes, useMarkSeen, useRefreshMail } from '../hooks/useMail'
 import { useMailApi } from '../hooks/useMailApi'
 import { useConfirm } from '../hooks/useConfirm'
+import { basePath, useAccountId } from '../hooks/useAccount'
 import { useMobileBar } from '../hooks/useMobileBar'
 import { useNotice } from '../hooks/useNotice'
 import type { EmailFull, Mailbox } from '../types/mail'
@@ -30,7 +31,9 @@ function IconBtn({ icon: Icon, text, onClick, showText, onDark }: { icon: Lucide
 
 function useComposeLink(email: EmailFull, mailbox: Mailbox) {
   const navigate = useNavigate()
-  return (mode: string) => navigate(`/compose?mode=${mode}&id=${email.id}&back=${folderSlug(mailbox)}`)
+  const accountId = useAccountId()
+  const account = accountId ? `&account=${accountId}` : '' // reply from a shared mailbox = reply as that mailbox
+  return (mode: string) => navigate(`/compose?mode=${mode}&id=${email.id}&back=${folderSlug(mailbox)}${account}`)
 }
 
 // Top bar of an opened email (like Gmail): back, then delete / read-unread / more
@@ -43,7 +46,8 @@ export default function MessageToolbar({ email, mailbox, backTo, backLabel }: Pr
   const compose = useComposeLink(email, mailbox)
   const { notify, fail } = useNotice()
   const confirm = useConfirm()
-  const back = backTo ?? `/mail/${folderSlug(mailbox)}`
+  const accountId = useAccountId()
+  const back = backTo ?? `${basePath(accountId)}/${folderSlug(mailbox)}`
   const isSpam = mailbox.role === 'junk'
   const unread = !email.keywords?.$seen
 

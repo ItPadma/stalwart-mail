@@ -4,6 +4,7 @@ import { Navigate, Route, Routes } from 'react-router'
 import { BRAND } from './config'
 import { ConfirmProvider } from './hooks/useConfirm'
 import { NoticeProvider } from './hooks/useNotice'
+import AdminSharedPage from './pages/AdminSharedPage'
 import AdminStaffPage from './pages/AdminStaffPage'
 import ComposePage from './pages/ComposePage'
 import MailPage from './pages/MailPage'
@@ -57,10 +58,13 @@ export default function App() {
       <Routes>
         <Route path="/mail/:folder" element={<MailPage />} />
         <Route path="/mail/:folder/:emailId" element={<MailPage />} />
+        <Route path="/shared/:account/:folder" element={<MailPage />} />
+        <Route path="/shared/:account/:folder/:emailId" element={<MailPage />} />
         <Route path="/search" element={<SearchPage />} />
         <Route path="/search/:emailId" element={<SearchPage />} />
         <Route path="/compose" element={<ComposePage />} />
         <Route path="/admin/staff" element={<AdminStaffPage />} />
+        <Route path="/admin/shared" element={<AdminSharedPage />} />
         <Route path="*" element={<Navigate to="/mail/inbox" replace />} />
       </Routes>
       </ConfirmProvider>

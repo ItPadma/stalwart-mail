@@ -6,16 +6,17 @@ import { useMailApi } from './useMailApi'
 // Data the screens need. TanStack Query caches it, retries, and keeps only the answer
 // for what is on screen now (clicking quickly between emails is safe).
 
-export function useMailboxes() {
-  const { api } = useMailApi()
-  return useQuery({ queryKey: ['mailboxes'], queryFn: () => api!.getMailboxes(), enabled: !!api, refetchInterval: 60_000 })
+// account: see useMailApi (undefined = current screen, null = own mailbox, or a shared account id)
+export function useMailboxes(account?: string | null) {
+  const { api, accountKey } = useMailApi(account)
+  return useQuery({ queryKey: ['mailboxes', accountKey], queryFn: () => api!.getMailboxes(), enabled: !!api, refetchInterval: 60_000 })
 }
 
 // Folder list, loaded page by page (endless scrolling)
 export function useEmails(mailboxId?: string) {
-  const { api } = useMailApi()
+  const { api, accountKey } = useMailApi()
   return useInfiniteQuery({
-    queryKey: ['emails', mailboxId],
+    queryKey: ['emails', accountKey, mailboxId],
     queryFn: ({ pageParam }) => api!.getEmails(mailboxId!, pageParam),
     initialPageParam: 0,
     getNextPageParam: (last) => {
@@ -28,19 +29,19 @@ export function useEmails(mailboxId?: string) {
 }
 
 export function useEmail(id?: string) {
-  const { api } = useMailApi()
-  return useQuery({ queryKey: ['email', id], queryFn: () => api!.getEmail(id!), enabled: !!api && !!id, staleTime: 60_000 })
+  const { api, accountKey } = useMailApi()
+  return useQuery({ queryKey: ['email', accountKey, id], queryFn: () => api!.getEmail(id!), enabled: !!api && !!id, staleTime: 60_000 })
 }
 
 export function useSearch(q: string) {
-  const { api } = useMailApi()
+  const { api, accountKey } = useMailApi()
   const filter = useMemo(() => parseSearch(q), [q])
-  return useQuery({ queryKey: ['search', q], queryFn: () => api!.search(filter!), enabled: !!api && !!filter })
+  return useQuery({ queryKey: ['search', accountKey, q], queryFn: () => api!.search(filter!), enabled: !!api && !!filter })
 }
 
 // My mailbox storage (shown at the bottom of the sidebar)
 export function useStorage() {
-  const { api } = useMailApi()
+  const { api } = useMailApi(null) // always the person's own mailbox
   return useQuery({ queryKey: ['storage'], queryFn: () => api!.getStorage(), enabled: !!api, refetchInterval: 120_000 })
 }
 
@@ -57,12 +58,12 @@ export function useRefreshMail() {
 
 // Mark read/unread, used by the list and the opened email (same behaviour everywhere)
 export function useMarkSeen() {
-  const { api } = useMailApi()
+  const { api, accountKey } = useMailApi()
   const qc = useQueryClient()
   const refresh = useRefreshMail()
   return async (id: string, seen: boolean) => {
     await api!.setSeen(id, seen)
-    qc.setQueryData(['email', id], (old: { keywords?: Record<string, boolean> } | null | undefined) =>
+    qc.setQueryData(['email', accountKey, id], (old: { keywords?: Record<string, boolean> } | null | undefined) =>
       old ? { ...old, keywords: { ...old.keywords, $seen: seen } } : old,
     )
     refresh()

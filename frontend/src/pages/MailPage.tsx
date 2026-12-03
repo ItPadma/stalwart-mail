@@ -3,18 +3,33 @@ import { Link, Navigate, useParams } from 'react-router'
 import AppLayout from '../components/AppLayout'
 import MessageList from '../components/MessageList'
 import MessageView from '../components/MessageView'
+import { AccountProvider, basePath, useAccountId } from '../hooks/useAccount'
 import { useMailboxes } from '../hooks/useMail'
 import { findFolder } from '../utils/format'
 
-// /mail/:folder            -> folder list
-// /mail/:folder/:emailId   -> folder list + open email
+// /mail/:folder                     -> own folder list
+// /mail/:folder/:emailId            -> own folder list + open email
+// /shared/:account/:folder[/:email] -> the same for a shared mailbox (e.g. sales@)
 // Phone: shows the list OR the email. Tablet and up: list and email side by side.
 export default function MailPage() {
+  const { account } = useParams()
+  return (
+    <AccountProvider key={account ?? 'me'} accountId={account ?? null}>
+      <MailView />
+    </AccountProvider>
+  )
+}
+
+function MailView() {
   const { folder, emailId } = useParams()
-  const { data: mailboxes, isLoading } = useMailboxes()
+  const accountId = useAccountId()
+  const base = basePath(accountId)
+  const { data: mailboxes, isLoading, error } = useMailboxes()
   const mailbox = mailboxes ? findFolder(mailboxes, folder) : undefined
 
-  if (!isLoading && mailboxes && !mailbox) return <Navigate to="/mail/inbox" replace />
+  // A shared mailbox you are no longer a member of: back to your own inbox
+  if (accountId && error) return <Navigate to="/mail/inbox" replace />
+  if (!isLoading && mailboxes && !mailbox) return <Navigate to={`${base}/inbox`} replace />
 
   return (
     <AppLayout>
@@ -39,7 +54,7 @@ export default function MailPage() {
       {/* Phone: floating "new email" button (hidden while reading an email) */}
       {!emailId && (
         <Link
-          to="/compose"
+          to={accountId ? `/compose?account=${accountId}&back=inbox` : '/compose'}
           aria-label="New email"
           className="fixed bottom-5 right-5 z-30 flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-800 text-white shadow-lg hover:bg-brand-900 md:hidden"
         >

@@ -7,12 +7,25 @@ export type StaffMember = {
   lastName: string
   enabled: boolean
   status: 'active' | 'disabled' | 'left'
+  isAdmin?: boolean // admin or super admin
   createdAt: number | null
   mailbox: { id: string; quotaBytes: number | null; usedBytes: number } | null
 }
 
 export type NewStaff = { firstName: string; lastName: string; username?: string; quotaGB: number }
 export type CreatedStaff = { username: string; email: string; temporaryPassword: string }
+
+export type Member = { id: string; username: string; email: string; name: string }
+export type SharedMailbox = {
+  name: string
+  email: string
+  description: string
+  quotaBytes: number | null
+  usedBytes: number
+  linked: boolean
+  members: Member[]
+}
+export type TeamList = { id: string; name: string; email: string; description: string; recipients: string[]; everyone: boolean; senders: string[] }
 
 async function request<T>(token: string, path: string, init?: RequestInit): Promise<T> {
   let r: Response
@@ -30,6 +43,9 @@ async function request<T>(token: string, path: string, init?: RequestInit): Prom
 }
 
 export const adminApi = {
+  // Before Send: recipients (group accounts) this person isn't allowed to send to
+  canSend: (token: string, recipients: string[]) =>
+    request<{ blocked: { address: string; reason: string }[] }>(token, '/mail/can-send', { method: 'POST', body: JSON.stringify({ recipients }) }),
   listStaff: (token: string, search = '') => request<StaffMember[]>(token, `/staff${search ? `?search=${encodeURIComponent(search)}` : ''}`),
   createStaff: (token: string, input: NewStaff) => request<CreatedStaff>(token, '/staff', { method: 'POST', body: JSON.stringify(input) }),
   resetPassword: (token: string, id: string) => request<CreatedStaff>(token, `/staff/${id}/reset-password`, { method: 'POST' }),
@@ -38,6 +54,31 @@ export const adminApi = {
   leaver: (token: string, id: string) => request<{ ok: true }>(token, `/staff/${id}/leaver`, { method: 'POST' }),
   reactivate: (token: string, id: string) => request<CreatedStaff>(token, `/staff/${id}/reactivate`, { method: 'POST' }),
   exportLink: (token: string, id: string) => request<{ url: string }>(token, `/staff/${id}/export`, { method: 'POST' }),
+  listShared: (token: string) => request<SharedMailbox[]>(token, '/shared/mailboxes'),
+  createShared: (token: string, name: string, description: string) =>
+    request<{ email: string }>(token, '/shared/mailboxes', { method: 'POST', body: JSON.stringify({ name, description }) }),
+  addMember: (token: string, name: string, userId: string) =>
+    request<{ ok: true }>(token, `/shared/mailboxes/${encodeURIComponent(name)}/members`, { method: 'POST', body: JSON.stringify({ userId }) }),
+  removeMember: (token: string, name: string, userId: string) =>
+    request<{ ok: true }>(token, `/shared/mailboxes/${encodeURIComponent(name)}/members/${userId}`, { method: 'DELETE' }),
+  setSharedQuota: (token: string, name: string, quotaGB: number) =>
+    request<{ ok: true }>(token, `/shared/mailboxes/${encodeURIComponent(name)}/quota`, { method: 'PATCH', body: JSON.stringify({ quotaGB }) }),
+  editShared: (token: string, name: string, description: string) =>
+    request<{ ok: true }>(token, `/shared/mailboxes/${encodeURIComponent(name)}`, { method: 'PATCH', body: JSON.stringify({ description }) }),
+  exportShared: (token: string, name: string) => request<{ url: string }>(token, `/shared/mailboxes/${encodeURIComponent(name)}/export`, { method: 'POST' }),
+  deleteShared: (token: string, name: string) => request<{ ok: true }>(token, `/shared/mailboxes/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  setEveryone: (token: string, id: string, everyone: boolean) =>
+    request<{ ok: true }>(token, `/shared/lists/${id}/everyone`, { method: 'PUT', body: JSON.stringify({ everyone }) }),
+  editList: (token: string, id: string, description: string) =>
+    request<{ ok: true }>(token, `/shared/lists/${id}`, { method: 'PATCH', body: JSON.stringify({ description }) }),
+  deleteList: (token: string, id: string) => request<{ ok: true }>(token, `/shared/lists/${id}`, { method: 'DELETE' }),
+  listLists: (token: string) => request<TeamList[]>(token, '/shared/lists'),
+  createList: (token: string, name: string, description: string) =>
+    request<{ email: string }>(token, '/shared/lists', { method: 'POST', body: JSON.stringify({ name, description }) }),
+  setRecipients: (token: string, id: string, emails: string[]) =>
+    request<{ ok: true }>(token, `/shared/lists/${id}/recipients`, { method: 'PUT', body: JSON.stringify({ emails }) }),
+  setSenders: (token: string, id: string, emails: string[]) =>
+    request<{ ok: true }>(token, `/shared/lists/${id}/senders`, { method: 'PUT', body: JSON.stringify({ emails }) }),
   setQuota: (token: string, id: string, quotaGB: number) =>
     request<{ ok: true }>(token, `/staff/${id}/quota`, { method: 'PATCH', body: JSON.stringify({ quotaGB }) }),
 }

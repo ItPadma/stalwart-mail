@@ -29,7 +29,13 @@ function mailboxOf(username: string, accounts: StalwartAccount[]) {
 staff.get('/', requireRole(...HELPDESK_UP), async (req, res) => {
   const search = typeof req.query.search === 'string' ? req.query.search.trim() : ''
   const client = await kc()
-  const [users, accounts] = await Promise.all([client.users.find({ max: 500, ...(search ? { search } : {}) }), listAccounts()])
+  const [users, accounts, supers, admins] = await Promise.all([
+    client.users.find({ max: 500, ...(search ? { search } : {}) }),
+    listAccounts(),
+    client.roles.findUsersWithRole({ name: ROLES.superAdmin, max: 500 }).catch(() => []),
+    client.roles.findUsersWithRole({ name: ROLES.admin, max: 500 }).catch(() => []),
+  ])
+  const adminIds = new Set([...supers, ...admins].map((u) => u.id)) // admins may always send to group accounts
 
   res.json(
     users
@@ -46,6 +52,7 @@ staff.get('/', requireRole(...HELPDESK_UP), async (req, res) => {
           lastName: u.lastName ?? '',
           enabled: u.enabled ?? false,
           status,
+          isAdmin: adminIds.has(u.id),
           createdAt: u.createdTimestamp ?? null,
           mailbox: box ? { id: box.id, quotaBytes: box.quotas?.maxDiskQuota ?? null, usedBytes: box.usedDiskQuota ?? 0 } : null,
         }

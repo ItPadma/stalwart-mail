@@ -2,6 +2,8 @@ import { Check, Loader2, Paperclip, Save, Send, Trash2, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { LIMITS, OWN_DOMAIN } from '../config'
 import { useMailboxes, useRefreshMail } from '../hooks/useMail'
+import { useAuth } from 'react-oidc-context'
+import { adminApi } from '../api/admin'
 import { useConfirm } from '../hooks/useConfirm'
 import { useMailApi } from '../hooks/useMailApi'
 import { useOnline } from '../hooks/useOnline'
@@ -29,10 +31,12 @@ export default function ComposeForm({
   onSaved: () => void
   onCancel: (discarded: boolean) => void
 }) {
-  const { api, me } = useMailApi()
+  const { api, sender } = useMailApi()
+  const me = sender // own address, or the shared mailbox (e.g. sales@) when writing from it
   const { data: mailboxes = [] } = useMailboxes()
   const online = useOnline()
   const confirm = useConfirm()
+  const auth = useAuth()
   const [to, setTo] = useState(initial.to ?? '')
   const [cc, setCc] = useState(initial.cc ?? '')
   const [subject, setSubject] = useState(initial.subject ?? '')
@@ -152,6 +156,15 @@ export default function ComposeForm({
     const bad = all.filter((a) => !isValidAddress(a))
     if (bad.length) return setError(`Invalid address: ${bad.join(', ')}`)
 
+    // Group accounts (e.g. all-staff@) may be limited to some senders: tell the person now,
+    // instead of the email silently not arriving. The server checks again anyway.
+    try {
+      const { blocked } = await adminApi.canSend(auth.user?.access_token ?? '', all)
+      if (blocked.length) return setError(blocked.map((b) => b.reason).join(' '))
+    } catch {
+      /* check unavailable: send anyway, the server still enforces the rule */
+    }
+
     const external = all.filter((a) => !a.toLowerCase().endsWith('@' + OWN_DOMAIN))
     if (external.length > 0 && total > LIMITS.externalWarnMB * MB) {
       const ok = await confirm({
@@ -251,6 +264,12 @@ export default function ComposeForm({
               <Check size={12} /> Draft saved {timeOnly(draftState.savedAt)}
             </>
           ) : null}
+        </span>
+      </div>
+      <div className={row}>
+        <span className="w-16 shrink-0 text-gray-500">From</span>
+        <span className="min-w-0 flex-1 truncate py-1 text-gray-700">
+          {me.name} &lt;{me.email}&gt;
         </span>
       </div>
       <div className={row}>

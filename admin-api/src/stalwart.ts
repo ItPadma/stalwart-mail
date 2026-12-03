@@ -87,6 +87,91 @@ export async function createUser(input: { name: string; description: string; quo
   return res[0][1].created.new1.id
 }
 
+// ---------- Shared mailboxes (Stalwart "Group" accounts) ----------
+
+export type StalwartGroup = { id: string; name: string; description?: string | null; quotas?: { maxDiskQuota?: number }; usedDiskQuota?: number }
+
+export async function listGroups(): Promise<StalwartGroup[]> {
+  const domainId = await mailDomainId()
+  const res = await call([
+    ['x:Account/query', { filter: { domainId }, limit: 1000 }, 'q'],
+    ['x:Account/get', { '#ids': { resultOf: 'q', name: 'x:Account/query', path: '/ids' } }, 'g'],
+  ])
+  return (res[1][1].list as (StalwartGroup & { '@type'?: string })[]).filter((a) => a['@type'] === 'Group')
+}
+
+export async function createGroup(input: { name: string; description: string; quotaBytes: number }): Promise<string> {
+  const domainId = await mailDomainId()
+  const res = await call([
+    [
+      'x:Account/set',
+      {
+        create: {
+          g1: {
+            '@type': 'Group',
+            name: input.name,
+            domainId,
+            ...(input.description ? { description: input.description } : {}), // empty text is refused
+            roles: { '@type': 'Default' },
+            permissions: { '@type': 'Inherit' },
+            quotas: { maxDiskQuota: input.quotaBytes },
+          },
+        },
+      },
+      'c',
+    ],
+  ])
+  return res[0][1].created.g1.id
+}
+
+// Put a person in a shared mailbox (or take them out) directly in Stalwart.
+// Keycloak groups are also updated, but Stalwart doesn't always drop a membership when the
+// login stops listing the group, so removal must happen here too.
+export async function setGroupMember(userAccountId: string, groupId: string, member: boolean) {
+  const res = await call([['x:Account/get', { ids: [userAccountId], properties: ['memberGroupIds'] }, 'g']])
+  const current = res[0][1].list?.[0]?.memberGroupIds as string[] | Record<string, boolean> | null | undefined
+  let next: string[] | Record<string, boolean>
+  if (Array.isArray(current)) {
+    next = member ? [...new Set([...current, groupId])] : current.filter((id) => id !== groupId)
+  } else {
+    next = { ...(current ?? {}) }
+    if (member) next[groupId] = true
+    else delete next[groupId]
+  }
+  await call([['x:Account/set', { update: { [userAccountId]: { memberGroupIds: next } } }, 'u']])
+}
+
+// ---------- Team lists (Stalwart "MailingList": one address -> many recipients, no shared inbox) ----------
+
+export type MailingList = { id: string; name: string; description?: string | null; recipients?: Record<string, boolean> }
+
+export async function listMailingLists(): Promise<MailingList[]> {
+  const res = await call([
+    ['x:MailingList/query', { filter: {}, limit: 1000 }, 'q'],
+    ['x:MailingList/get', { '#ids': { resultOf: 'q', name: 'x:MailingList/query', path: '/ids' } }, 'g'],
+  ])
+  return res[1][1].list
+}
+
+export async function createMailingList(input: { name: string; description: string }): Promise<string> {
+  const domainId = await mailDomainId()
+  const res = await call([['x:MailingList/set', { create: { l1: { name: input.name, domainId, ...(input.description ? { description: input.description } : {}), recipients: {} } } }, 'c']])
+  return res[0][1].created.l1.id
+}
+
+export async function updateMailingList(id: string, patch: Record<string, unknown>) {
+  await call([['x:MailingList/set', { update: { [id]: patch } }, 'u']])
+}
+
+export async function destroyMailingList(id: string) {
+  await call([['x:MailingList/set', { destroy: [id] }, 'd']])
+}
+
+export async function setListRecipients(id: string, emails: string[]) {
+  const recipients = Object.fromEntries(emails.map((e) => [e.toLowerCase(), true]))
+  await call([['x:MailingList/set', { update: { [id]: { recipients } } }, 'u']])
+}
+
 // Change some fields of an account (e.g. quota, or the name for a leaver)
 export async function updateAccount(id: string, patch: Record<string, unknown>) {
   await call([['x:Account/set', { update: { [id]: patch } }, 'u']])

@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 import { useNavigate } from 'react-router'
 import { useEmails, useMailboxes, useMarkSeen, useRefreshMail } from '../hooks/useMail'
 import { useMailApi } from '../hooks/useMailApi'
+import { basePath, useAccountId } from '../hooks/useAccount'
 import { useConfirm } from '../hooks/useConfirm'
 import { useMinDuration } from '../hooks/useMinDuration'
 import { useNotice } from '../hooks/useNotice'
@@ -18,6 +19,8 @@ const iconBtn = 'inline-flex h-8 w-8 items-center justify-center rounded-full te
 // Emails of one folder, with a header (name, unread, refresh) and quick actions
 export default function MessageList({ mailbox, selectedId, className = '' }: { mailbox: Mailbox; selectedId?: string; className?: string }) {
   const { api } = useMailApi()
+  const accountId = useAccountId()
+  const base = basePath(accountId)
   const { data: mailboxes = [] } = useMailboxes()
   const { data, isLoading, isFetching, hasNextPage, isFetchingNextPage, fetchNextPage, refetch } = useEmails(mailbox.id)
   const refresh = useRefreshMail()
@@ -41,7 +44,7 @@ export default function MessageList({ mailbox, selectedId, className = '' }: { m
       await run()
       refresh()
       if (message) notify(message)
-      if (closeId && closeId === selectedId) navigate(`/mail/${slug}`)
+      if (closeId && closeId === selectedId) navigate(`${base}/${slug}`)
     } catch (e) {
       fail(e)
     }
@@ -74,7 +77,7 @@ export default function MessageList({ mailbox, selectedId, className = '' }: { m
       const n = await api!.emptyFolder(mailbox.id)
       refresh()
       notify(`${label(mailbox)} emptied (${n} deleted)`)
-      if (selectedId) navigate(`/mail/${slug}`)
+      if (selectedId) navigate(`${base}/${slug}`)
     } catch (e) {
       fail(e)
     }
@@ -133,7 +136,7 @@ export default function MessageList({ mailbox, selectedId, className = '' }: { m
           emails={emails}
           isLoading={isLoading}
           selectedId={selectedId}
-          hrefFor={(id) => (mailbox.role === 'drafts' ? `/compose?draft=${id}&back=${slug}` : `/mail/${slug}/${id}`)}
+          hrefFor={(id) => (mailbox.role === 'drafts' ? `/compose?draft=${id}&back=${slug}${accountId ? `&account=${accountId}` : ''}` : `${base}/${slug}/${id}`)}
           showRecipients={mailbox.role === 'sent' || mailbox.role === 'drafts'}
           actionsFor={actionsFor}
           empty={mailbox.role === 'drafts' ? 'No drafts. Emails you start writing are saved here automatically.' : 'No emails in this folder.'}

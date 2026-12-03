@@ -1,6 +1,7 @@
 import { useNavigate, useSearchParams } from 'react-router'
 import AppLayout from '../components/AppLayout'
 import ComposeForm from '../components/ComposeForm'
+import { AccountProvider, basePath } from '../hooks/useAccount'
 import { useEmail, useRefreshMail } from '../hooks/useMail'
 import { useMailApi } from '../hooks/useMailApi'
 import { useNotice } from '../hooks/useNotice'
@@ -9,14 +10,26 @@ import { buildForward, buildFromDraft, buildReply, type ComposeInitial } from '.
 // /compose                                   -> new email
 // /compose?mode=reply|replyAll|forward&id=…  -> based on an existing email
 // /compose?draft=…                           -> continue a saved draft
+// &account=…                                 -> in a shared mailbox: sent as that mailbox (e.g. sales@)
 export default function ComposePage() {
   const [params] = useSearchParams()
+  const account = params.get('account')
+  return (
+    <AccountProvider key={account ?? 'me'} accountId={account}>
+      <Compose />
+    </AccountProvider>
+  )
+}
+
+function Compose() {
+  const [params] = useSearchParams()
+  const account = params.get('account')
   const draft = params.get('draft') ?? undefined
   const mode = draft ? 'draft' : (params.get('mode') ?? 'new')
   const id = draft ?? params.get('id') ?? undefined
-  const back = `/mail/${params.get('back') ?? 'inbox'}`
+  const back = `${basePath(account)}/${params.get('back') ?? 'inbox'}`
 
-  const { me } = useMailApi()
+  const { sender } = useMailApi() // reply-all leaves out the address you send from (you, or e.g. sales@)
   const { data: original, isLoading } = useEmail(mode === 'new' ? undefined : id)
   const refresh = useRefreshMail()
   const { notify } = useNotice()
@@ -27,7 +40,7 @@ export default function ComposePage() {
     if (!original) initial = null
     else if (mode === 'draft') initial = buildFromDraft(original)
     else if (mode === 'forward') initial = buildForward(original)
-    else initial = buildReply(original, me.email, mode === 'replyAll')
+    else initial = buildReply(original, sender.email, mode === 'replyAll')
   }
 
   return (

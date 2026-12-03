@@ -26,8 +26,8 @@ export type DraftInput = Omit<SendInput, 'sentId' | 'originalId' | 'originalKeyw
 const SUMMARY_PROPS = ['from', 'to', 'subject', 'receivedAt', 'preview', 'keywords', 'hasAttachment', 'mailboxIds']
 const FULL_PROPS = [...SUMMARY_PROPS, 'to', 'cc', 'replyTo', 'messageId', 'references', 'inReplyTo', 'textBody', 'htmlBody', 'bodyValues', 'attachments']
 
-export function createMailApi(getToken: () => string, session: Session) {
-  const accountId = mailAccountId(session)
+// accountId: the person's own mailbox (default) or a shared mailbox they belong to
+export function createMailApi(getToken: () => string, session: Session, accountId = mailAccountId(session)) {
   const call = (calls: MethodCall[]) => jmap(getToken(), session, calls)
 
   // Upload new files; returns them as attachments for the email, and as Attachment objects for the form
@@ -36,7 +36,7 @@ export function createMailApi(getToken: () => string, session: Session) {
     for (let i = 0; i < files.length; i++) {
       const f = files[i]
       onStatus(`Uploading ${i + 1}/${files.length}: ${f.name}…`)
-      const blob = await uploadBlob(getToken(), session, f)
+      const blob = await uploadBlob(getToken(), session, f, accountId)
       out.push({ blobId: blob.blobId, name: f.name, size: f.size, type: f.type || 'application/octet-stream', cid: null, disposition: 'attachment' })
     }
     return out
@@ -44,6 +44,7 @@ export function createMailApi(getToken: () => string, session: Session) {
 
   return {
     session,
+    accountId,
 
     // My storage use (JMAP Quotas, RFC 9425). null = the server gives no size limit to show.
     async getStorage(): Promise<{ used: number; limit: number } | null> {
@@ -117,7 +118,7 @@ export function createMailApi(getToken: () => string, session: Session) {
     },
 
     download(a: Attachment) {
-      return downloadBlob(getToken(), session, a.blobId, a.name || 'attachment', a.type)
+      return downloadBlob(getToken(), session, a.blobId, a.name || 'attachment', a.type, accountId)
     },
 
     // Save (or re-save) a draft. JMAP emails can't be edited, so a new draft replaces the old one.
@@ -135,7 +136,7 @@ export function createMailApi(getToken: () => string, session: Session) {
       const uploaded = await uploadFiles(input.files, onStatus)
 
       onStatus('Sending…')
-      const identityId = await getIdentityId(getToken(), session, input.fromEmail, input.fromName)
+      const identityId = await getIdentityId(getToken(), session, input.fromEmail, input.fromName, accountId)
       const calls: MethodCall[] = [
         ['Email/set', { accountId, create: { draft: draftEmail(input, [...input.existing, ...uploaded]) } }, 'c'],
         [

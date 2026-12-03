@@ -1,6 +1,9 @@
-import { Archive, Cloud, FileText, Folder, Inbox, Pencil, Send, ShieldAlert, Trash2, Users, type LucideIcon } from 'lucide-react'
+import { Archive, Cloud, FileText, Folder, Inbox, Pencil, Send, ShieldAlert, Trash2, User, Users, UsersRound, type LucideIcon } from 'lucide-react'
 import { NavLink, useNavigate } from 'react-router'
+import { sharedLabel } from '../hooks/useAccount'
 import { useMailboxes, useStorage } from '../hooks/useMail'
+import { useMailApi } from '../hooks/useMailApi'
+import type { Mailbox } from '../types/mail'
 import { useNotice } from '../hooks/useNotice'
 import { useIsAdmin } from '../hooks/useRoles'
 import { folderSlug, label } from '../utils/format'
@@ -8,15 +11,17 @@ import { folderSlug, label } from '../utils/format'
 const ICONS: Record<string, LucideIcon> = { inbox: Inbox, drafts: FileText, sent: Send, archive: Archive, junk: ShieldAlert, trash: Trash2 }
 
 export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
-  const { data: mailboxes = [] } = useMailboxes()
+  const { data: mailboxes = [] } = useMailboxes(null) // always your own folders here
+  const { sharedAccounts } = useMailApi(null)
   const navigate = useNavigate()
   const { clear } = useNotice()
   const isAdmin = useIsAdmin()
 
   return (
     <nav className="flex h-full w-64 shrink-0 flex-col overflow-y-auto bg-gray-50 p-3 lg:w-56">
+      {sharedAccounts.length > 0 && <SectionTitle icon={User} text="Personal" />}
       <button
-        className="mb-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-brand-800 px-3 py-2.5 font-medium text-white shadow-sm hover:bg-brand-900"
+        className={`${sharedAccounts.length > 0 ? 'mt-2' : ''} mb-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-brand-800 px-3 py-2.5 font-medium text-white shadow-sm hover:bg-brand-900`}
         onClick={() => {
           clear()
           onNavigate?.()
@@ -25,42 +30,84 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       >
         <Pencil size={16} /> New email
       </button>
-      {mailboxes.map((m) => {
-        const Icon = (m.role && ICONS[m.role]) || Folder
-        return (
-          <NavLink
-            key={m.id}
-            to={`/mail/${folderSlug(m)}`}
-            onClick={onNavigate}
-            className={({ isActive }) =>
-              `mb-0.5 flex items-center gap-3 rounded-full px-3 py-2 transition-colors duration-150 ${isActive ? 'bg-brand-100 font-semibold text-brand-900' : 'text-gray-700 hover:bg-gray-100'}`
-            }
-          >
-            <Icon size={18} className="shrink-0" />
-            <span className="flex-1 truncate">{label(m)}</span>
-            {m.unreadEmails > 0 && <span className="rounded-full bg-brand-800 px-2 text-xs font-semibold text-white">{m.unreadEmails}</span>}
-          </NavLink>
-        )
-      })}
+      {mailboxes.map((m) => (
+        <FolderLink key={m.id} mailbox={m} to={`/mail/${folderSlug(m)}`} onNavigate={onNavigate} />
+      ))}
+
+      {/* Shared mailboxes you are a member of (e.g. Sales) */}
+      {sharedAccounts.map((a) => (
+        <SharedSection key={a.id} account={a} onNavigate={onNavigate} />
+      ))}
 
       {isAdmin && (
         <>
           <div className="mb-1 mt-5 px-3 text-xs font-medium uppercase tracking-wide text-gray-400">Admin</div>
-          <NavLink
-            to="/admin/staff"
-            onClick={onNavigate}
-            className={({ isActive }) =>
-              `mb-0.5 flex items-center gap-3 rounded-full px-3 py-2 transition-colors duration-150 ${isActive ? 'bg-brand-100 font-semibold text-brand-900' : 'text-gray-700 hover:bg-gray-100'}`
-            }
-          >
-            <Users size={18} className="shrink-0" />
-            <span className="flex-1 truncate">Staff</span>
+          <NavLink to="/admin/staff" onClick={onNavigate} className={wrapLinkClass}>
+            <Users size={18} className="mt-0.5 shrink-0" />
+            <span className="flex-1 leading-snug">Staff</span>
+          </NavLink>
+          <NavLink to="/admin/shared" onClick={onNavigate} className={wrapLinkClass}>
+            <UsersRound size={18} className="mt-0.5 shrink-0" />
+            <span className="flex-1 leading-snug">Shared &amp; group accounts</span>
           </NavLink>
         </>
       )}
 
       <StorageMeter />
     </nav>
+  )
+}
+
+const linkClass = ({ isActive }: { isActive: boolean }) =>
+  `mb-0.5 flex items-center gap-3 rounded-full px-3 py-2 transition-colors duration-150 ${isActive ? 'bg-brand-100 font-semibold text-brand-900' : 'text-gray-700 hover:bg-gray-100'}`
+
+// Admin links may wrap to 2 lines: the icon stays level with the first line
+const wrapLinkClass = ({ isActive }: { isActive: boolean }) =>
+  `mb-0.5 flex items-start gap-3 rounded-2xl px-3 py-2 transition-colors duration-150 ${isActive ? 'bg-brand-100 font-semibold text-brand-900' : 'text-gray-700 hover:bg-gray-100'}`
+
+function FolderLink({ mailbox: m, to, onNavigate }: { mailbox: Mailbox; to: string; onNavigate?: () => void }) {
+  const Icon = (m.role && ICONS[m.role]) || Folder
+  return (
+    <NavLink to={to} onClick={onNavigate} className={linkClass}>
+      <Icon size={18} className="shrink-0" />
+      <span className="flex-1 truncate">{label(m)}</span>
+      {m.unreadEmails > 0 && <span className="rounded-full bg-brand-800 px-2 text-xs font-semibold text-white">{m.unreadEmails}</span>}
+    </NavLink>
+  )
+}
+
+// One shared mailbox: its name, a "write as" button and its folders
+function SharedSection({ account, onNavigate }: { account: { id: string; name: string }; onNavigate?: () => void }) {
+  const { data: boxes = [], isError } = useMailboxes(account.id)
+  const navigate = useNavigate()
+  const title = sharedLabel(account.name)
+  if (isError) return null
+  return (
+    <div className="mt-5">
+      <SectionTitle icon={UsersRound} text={title} hint={account.name} />
+      <button
+        className="mb-3 mt-2 flex w-full items-center justify-center gap-2 rounded-2xl bg-white px-3 py-2 font-medium text-brand-800 shadow-sm ring-1 ring-brand-200 hover:bg-brand-50"
+        title={`New email as ${account.name}`}
+        onClick={() => {
+          onNavigate?.()
+          navigate(`/compose?account=${account.id}&back=inbox`)
+        }}
+      >
+        <Pencil size={16} /> New email
+      </button>
+      {boxes.map((m) => (
+        <FolderLink key={m.id} mailbox={m} to={`/shared/${account.id}/${folderSlug(m)}`} onNavigate={onNavigate} />
+      ))}
+    </div>
+  )
+}
+
+function SectionTitle({ icon: Icon, text, hint }: { icon: LucideIcon; text: string; hint?: string }) {
+  return (
+    <div className="mb-1 flex items-center gap-2 px-3 text-xs font-medium uppercase tracking-wide text-gray-400" title={hint}>
+      <Icon size={14} />
+      <span className="truncate">{text}</span>
+    </div>
   )
 }
 

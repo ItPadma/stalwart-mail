@@ -6,6 +6,7 @@ export type Session = {
   downloadUrl: string
   username: string
   primaryAccounts: Record<string, string>
+  accounts: Record<string, { name: string; isPersonal: boolean; accountCapabilities: Record<string, unknown> }>
   capabilities: Record<string, any>
 }
 
@@ -84,8 +85,16 @@ export async function jmap(token: string, session: Session, calls: MethodCall[],
   }
 }
 
-export async function uploadBlob(token: string, session: Session, file: File): Promise<{ blobId: string; size: number; type: string }> {
-  const url = session.uploadUrl.replace('{accountId}', encodeURIComponent(mailAccountId(session)))
+// Shared mailboxes (e.g. sales@) the person is a member of: they appear as extra JMAP accounts
+export function sharedAccounts(session: Session): { id: string; name: string }[] {
+  return Object.entries(session.accounts ?? {})
+    .filter(([, a]) => !a.isPersonal && a.accountCapabilities?.['urn:ietf:params:jmap:mail'])
+    .map(([id, a]) => ({ id, name: a.name }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
+
+export async function uploadBlob(token: string, session: Session, file: File, accountId = mailAccountId(session)): Promise<{ blobId: string; size: number; type: string }> {
+  const url = session.uploadUrl.replace('{accountId}', encodeURIComponent(accountId))
   const r = await send(localPath(url), {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': file.type || 'application/octet-stream' },
@@ -95,9 +104,9 @@ export async function uploadBlob(token: string, session: Session, file: File): P
   return r.json()
 }
 
-export async function downloadBlob(token: string, session: Session, blobId: string, name: string, type: string): Promise<Blob> {
+export async function downloadBlob(token: string, session: Session, blobId: string, name: string, type: string, accountId = mailAccountId(session)): Promise<Blob> {
   const url = session.downloadUrl
-    .replace('{accountId}', encodeURIComponent(mailAccountId(session)))
+    .replace('{accountId}', encodeURIComponent(accountId))
     .replace('{blobId}', encodeURIComponent(blobId))
     .replace('{name}', encodeURIComponent(name))
     .replace('{type}', encodeURIComponent(type || 'application/octet-stream'))
@@ -107,8 +116,8 @@ export async function downloadBlob(token: string, session: Session, blobId: stri
 }
 
 // Finds the sender identity for this address, or creates it the first time.
-export async function getIdentityId(token: string, session: Session, email: string, name: string): Promise<string> {
-  const accountId = mailAccountId(session)
+// For a shared mailbox (e.g. sales@) the identity lives in that shared account.
+export async function getIdentityId(token: string, session: Session, email: string, name: string, accountId = mailAccountId(session)): Promise<string> {
   const [[, res]] = await jmap(token, session, [['Identity/get', { accountId, ids: null }, 'i']])
   const found = (res.list as { id: string; email: string }[]).find((i) => i.email.toLowerCase() === email.toLowerCase())
   if (found) return found.id
