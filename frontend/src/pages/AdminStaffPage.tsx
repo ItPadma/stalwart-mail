@@ -1,18 +1,30 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Copy, Search, UserPlus, Users, X } from 'lucide-react'
+import { Ban, Check, CheckCircle2, Copy, Download, HardDrive, KeyRound, LogOut, MoreVertical, RotateCcw, Search, UserPlus, Users } from 'lucide-react'
 import { useRef, useState, type FormEvent } from 'react'
 import { useAuth } from 'react-oidc-context'
-import { adminApi, type CreatedStaff } from '../api/admin'
+import { adminApi, type CreatedStaff, type StaffMember } from '../api/admin'
 import AppLayout from '../components/AppLayout'
 import Avatar from '../components/Avatar'
+import Dialog from '../components/Dialog'
+import Menu, { type MenuItem } from '../components/Menu'
 import { OWN_DOMAIN } from '../config'
+import { useConfirm } from '../hooks/useConfirm'
 import { useNotice } from '../hooks/useNotice'
-import { usePresence } from '../hooks/usePresence'
 import { useRoles } from '../hooks/useRoles'
 import { MB } from '../utils/format'
 
 const GB = 1024 * MB
 const gb = (bytes: number) => (bytes / GB).toFixed(bytes >= 10 * GB ? 0 : 1)
+const QUOTA_CHOICES = [1, 2, 5, 10]
+const FULL_AT = 0.9 // a new size must leave the mailbox below 90% full (same as the red bar)
+const tooSmall = (sizeGB: number, usedBytes: number) => usedBytes >= sizeGB * GB * FULL_AT
+const fullName = (p: StaffMember) => `${p.firstName} ${p.lastName}`.trim() || p.username
+
+const STATUS = {
+  active: { text: 'Active', style: 'bg-green-50 text-green-700' },
+  disabled: { text: 'Suspended', style: 'bg-amber-50 text-amber-800' },
+  left: { text: 'Deactivated', style: 'bg-gray-200 text-gray-700' },
+} as const
 
 // "Sari Dewi" -> "sari.dewi" (same rule as the backend)
 const suggestUsername = (first: string, last: string) =>
@@ -21,20 +33,86 @@ const suggestUsername = (first: string, last: string) =>
     .filter(Boolean)
     .join('.')
 
+type Pending =
+  | { kind: 'disable' | 'enable' | 'leaver' | 'reset' | 'reactivate'; person: StaffMember }
+  | { kind: 'quota'; person: StaffMember }
+  | null
+
 export default function AdminStaffPage() {
   const auth = useAuth()
   const token = useRef('')
   token.current = auth.user?.access_token ?? ''
   const roles = useRoles()
-  const canCreate = roles.includes('mail-super-admin') || roles.includes('mail-admin')
+  const isSuper = roles.includes('mail-super-admin')
+  const isAdmin = isSuper || roles.includes('mail-admin')
+  const myEmail = String(auth.user?.profile.email ?? '').toLowerCase()
+  const qc = useQueryClient()
+  const { notify, fail } = useNotice()
+  const confirm = useConfirm()
+
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
   const [adding, setAdding] = useState(false)
+  const [pending, setPending] = useState<Pending>(null)
+  const [busy, setBusy] = useState(false)
+  const [password, setPassword] = useState<CreatedStaff | null>(null)
 
   const { data: staff = [], isLoading, error } = useQuery({
     queryKey: ['admin', 'staff', query],
     queryFn: () => adminApi.listStaff(token.current, query),
   })
+  const reload = () => qc.invalidateQueries({ queryKey: ['admin', 'staff'] })
+
+  async function run(action: () => Promise<unknown>, message: string) {
+    setBusy(true)
+    try {
+      await action()
+      reload()
+      notify(message)
+      setPending(null)
+    } catch (e) {
+      fail(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Super admin only: download a deactivated person's mailbox (.zip of .eml files)
+  async function exportMailbox(p: StaffMember) {
+    const ok = await confirm({
+      title: 'Export mailbox?',
+      message: (
+        <>
+          You get a .zip with every email of {p.email}, including attachments. It contains personal data: give it only to the right person, keep it off shared
+          drives, and delete it when done. This export is logged.
+        </>
+      ),
+      confirmText: 'Export',
+    })
+    if (!ok) return
+    try {
+      const { url } = await adminApi.exportLink(token.current, p.id)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = ''
+      a.click()
+      notify('Export started. Check your downloads; big mailboxes take a while.')
+    } catch (e) {
+      fail(e)
+    }
+  }
+
+  function menuFor(p: StaffMember): MenuItem[] {
+    const items: MenuItem[] = []
+    if (p.status !== 'left') items.push({ label: 'Reset password', icon: <KeyRound size={18} />, onClick: () => setPending({ kind: 'reset', person: p }) })
+    if (isAdmin && p.mailbox && p.status === 'active') items.push({ label: 'Change mailbox size', icon: <HardDrive size={18} />, onClick: () => setPending({ kind: 'quota', person: p }) })
+    if (isAdmin && p.status === 'active') items.push({ label: 'Suspend', icon: <Ban size={18} />, onClick: () => setPending({ kind: 'disable', person: p }) })
+    if (isAdmin && p.status === 'disabled') items.push({ label: 'Unsuspend', icon: <CheckCircle2 size={18} />, onClick: () => setPending({ kind: 'enable', person: p }) })
+    if (isAdmin && p.status === 'left') items.push({ label: 'Reactivate', icon: <RotateCcw size={18} />, onClick: () => setPending({ kind: 'reactivate', person: p }) })
+    if (isSuper && p.status === 'left' && p.mailbox) items.push({ label: 'Export mailbox', icon: <Download size={18} />, onClick: () => exportMailbox(p) })
+    if (isAdmin && p.status !== 'left') items.push({ label: 'Deactivate', icon: <LogOut size={18} />, danger: true, onClick: () => setPending({ kind: 'leaver', person: p }) })
+    return items
+  }
 
   return (
     <AppLayout>
@@ -44,7 +122,7 @@ export default function AdminStaffPage() {
             <Users size={24} className="text-brand-800" />
             <h1 className="text-xl font-semibold">Staff</h1>
             <span className="text-gray-500">{staff.length} people</span>
-            {canCreate && (
+            {isAdmin && (
               <button
                 className="ml-auto inline-flex items-center gap-2 rounded-full bg-brand-800 px-4 py-2.5 font-medium text-white hover:bg-brand-900"
                 onClick={() => setAdding(true)}
@@ -65,32 +143,34 @@ export default function AdminStaffPage() {
             <input className="min-w-0 flex-1 outline-none" placeholder="Search name or username, then Enter" value={search} onChange={(e) => setSearch(e.target.value)} />
           </form>
 
-          {error && <p className="mb-4 rounded-xl bg-red-50 p-3 text-red-800">{String(error instanceof Error ? error.message : error)}</p>}
+          {error && <p className="mb-4 rounded-xl bg-red-50 p-3 text-red-800">{error instanceof Error ? error.message : String(error)}</p>}
 
           <div className="space-y-2">
-            {isLoading &&
-              Array.from({ length: 5 }).map((_, i) => <div key={i} className="h-16 animate-pulse rounded-xl bg-white shadow-sm ring-1 ring-black/5" />)}
+            {isLoading && Array.from({ length: 5 }).map((_, i) => <div key={i} className="h-16 animate-pulse rounded-xl bg-white shadow-sm ring-1 ring-black/5" />)}
             {staff.map((p, i) => {
-              const name = `${p.firstName} ${p.lastName}`.trim() || p.username
               const quota = p.mailbox?.quotaBytes ?? null
               const used = p.mailbox?.usedBytes ?? 0
               const pct = quota ? Math.min(100, Math.round((used / quota) * 100)) : 0
+              const isMe = p.email.toLowerCase() === myEmail
+              const items = isMe ? [] : menuFor(p)
               return (
                 <div
                   key={p.id}
-                  className="flex animate-fade-up flex-wrap items-center gap-3 rounded-xl bg-white px-4 py-3 shadow-sm ring-1 ring-black/5"
+                  className={`relative flex animate-fade-up flex-wrap items-center gap-3 rounded-xl px-4 py-3 shadow-sm ring-1 ring-black/5 has-[[aria-expanded=true]]:z-20 ${p.status === 'left' ? 'bg-gray-50' : 'bg-white'}`}
                   style={{ animationDelay: `${Math.min(i, 12) * 25}ms` }}
                 >
-                  <Avatar name={name} />
+                  <Avatar name={fullName(p)} />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium">{name}</div>
+                    <div className="truncate font-medium">
+                      {fullName(p)} {isMe && <span className="text-xs font-normal text-gray-400">(you)</span>}
+                    </div>
                     <div className="truncate text-gray-500">{p.email}</div>
                   </div>
-                  <div className="w-full sm:w-56">
+                  <div className="order-last w-full sm:order-none sm:w-56">
                     {p.mailbox ? (
                       <>
                         <div className="mb-1 flex justify-between text-xs text-gray-500">
-                          <span>Mailbox</span>
+                          <span>{p.status === 'left' ? 'Archived mailbox' : 'Mailbox'}</span>
                           <span>{quota ? `${gb(used)} / ${gb(quota)} GB` : `${gb(used)} GB, no limit`}</span>
                         </div>
                         <div className="h-1.5 overflow-hidden rounded-full bg-gray-100">
@@ -101,9 +181,8 @@ export default function AdminStaffPage() {
                       <span className="text-xs text-amber-700">No mailbox yet</span>
                     )}
                   </div>
-                  <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${p.enabled ? 'bg-green-50 text-green-700' : 'bg-gray-100 text-gray-500'}`}>
-                    {p.enabled ? 'Active' : 'Disabled'}
-                  </span>
+                  <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${STATUS[p.status].style}`}>{STATUS[p.status].text}</span>
+                  {items.length > 0 ? <Menu trigger={<MoreVertical size={18} />} title="Actions" items={items} /> : <span className="w-10" />}
                 </div>
               )
             })}
@@ -112,12 +191,170 @@ export default function AdminStaffPage() {
       </article>
 
       <AddStaffDialog open={adding} onClose={() => setAdding(false)} getToken={() => token.current} />
+
+      {/* Confirm: suspend / unsuspend / deactivate / reactivate / reset */}
+      <Dialog
+        open={!!pending && pending.kind !== 'quota'}
+        title={
+          pending?.kind === 'reset'
+            ? 'Reset password?'
+            : pending?.kind === 'disable'
+              ? 'Suspend?'
+              : pending?.kind === 'enable'
+                ? 'Unsuspend?'
+                : pending?.kind === 'reactivate'
+                  ? 'Reactivate?'
+                  : 'Deactivate?'
+        }
+        onClose={() => !busy && setPending(null)}
+      >
+        {pending && pending.kind !== 'quota' && (
+          <ConfirmBody
+            pending={pending}
+            busy={busy}
+            onCancel={() => setPending(null)}
+            onConfirm={() => {
+              const p = pending.person
+              if (pending.kind === 'reset')
+                return run(async () => setPassword(await adminApi.resetPassword(token.current, p.id)), `New temporary password for ${p.email}`)
+              if (pending.kind === 'disable') return run(() => adminApi.disable(token.current, p.id), `${p.email} suspended`)
+              if (pending.kind === 'enable') return run(() => adminApi.enable(token.current, p.id), `${p.email} can sign in again`)
+              if (pending.kind === 'reactivate')
+                return run(async () => setPassword(await adminApi.reactivate(token.current, p.id)), `${p.email} reactivated`)
+              return run(() => adminApi.leaver(token.current, p.id), `${p.email} deactivated`)
+            }}
+          />
+        )}
+      </Dialog>
+
+      {/* Mailbox size */}
+      <QuotaDialog
+        person={pending?.kind === 'quota' ? pending.person : null}
+        busy={busy}
+        onClose={() => !busy && setPending(null)}
+        onSave={async (p, size) => {
+          const from = p.mailbox?.quotaBytes ? `${gb(p.mailbox.quotaBytes)} GB` : 'no limit'
+          setPending(null)
+          const ok = await confirm({
+            title: 'Change mailbox size?',
+            message: `${p.email} goes from ${from} to ${size} GB. They use ${gb(p.mailbox?.usedBytes ?? 0)} GB now.`,
+            confirmText: 'Change size',
+          })
+          if (ok) await run(() => adminApi.setQuota(token.current, p.id, size), `${p.email}: mailbox size ${size} GB`)
+        }}
+      />
+
+      {/* One-time password after reset */}
+      <Dialog open={!!password} title="New temporary password" onClose={() => setPassword(null)}>
+        {password && <PasswordBox result={password} onDone={() => setPassword(null)} />}
+      </Dialog>
     </AppLayout>
   )
 }
 
+function ConfirmBody({ pending, busy, onCancel, onConfirm }: { pending: Exclude<Pending, null>; busy: boolean; onCancel: () => void; onConfirm: () => void }) {
+  const p = pending.person
+  const danger = pending.kind === 'leaver' || pending.kind === 'disable'
+  const text = {
+    reset: `${p.email} gets a new temporary password (shown once) and is signed out everywhere. They must change it at the next sign-in.`,
+    disable: `${p.email} can't sign in and is signed out everywhere. Mail still arrives. Use this for a temporary block; you can unsuspend later.`,
+    enable: `${p.email} can sign in again.`,
+    leaver: `${p.email} can't sign in. The mailbox is kept as an archive, but new mail to this address is rejected. Use this when someone leaves the company. A super admin can export the archive.`,
+    reactivate: `${p.email} can sign in again with a new temporary password. Old mail is all there, but mail sent while deactivated was rejected and is not in the mailbox.`,
+    quota: '',
+  }[pending.kind]
+  const label = { reset: 'Reset password', disable: 'Suspend', enable: 'Unsuspend', leaver: 'Deactivate', reactivate: 'Reactivate', quota: '' }[pending.kind]
+
+  return (
+    <div className="space-y-4">
+      <p className="text-gray-700">{text}</p>
+      <div className="flex justify-end gap-2">
+        <button disabled={busy} className="rounded-full px-4 py-2.5 text-gray-700 hover:bg-gray-100" onClick={onCancel}>
+          Cancel
+        </button>
+        <button
+          disabled={busy}
+          className={`rounded-full px-5 py-2.5 font-medium text-white disabled:opacity-50 ${danger ? 'bg-red-600 hover:bg-red-700' : 'bg-brand-800 hover:bg-brand-900'}`}
+          onClick={onConfirm}
+        >
+          {busy ? 'Working…' : label}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function QuotaDialog({ person, busy, onClose, onSave }: { person: StaffMember | null; busy: boolean; onClose: () => void; onSave: (p: StaffMember, gb: number) => void }) {
+  const current = person?.mailbox?.quotaBytes ? Math.round(person.mailbox.quotaBytes / GB) : 2
+  const [size, setSize] = useState(current)
+  const [lastPerson, setLastPerson] = useState<string | null>(null)
+  if (person && person.id !== lastPerson) {
+    setLastPerson(person.id)
+    setSize(current)
+  }
+  const used = person?.mailbox?.usedBytes ?? 0
+
+  return (
+    <Dialog open={!!person} title="Mailbox size" onClose={onClose}>
+      {person && (
+        <div className="space-y-4">
+          <p className="text-gray-700">
+            {person.email} uses {gb(used)} GB.
+          </p>
+          <div className="grid grid-cols-4 gap-2">
+            {QUOTA_CHOICES.map((n) => (
+              <button
+                key={n}
+                disabled={tooSmall(n, used)}
+                onClick={() => setSize(n)}
+                className={`rounded-xl px-3 py-3 font-medium ring-1 transition disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-400 disabled:line-through disabled:ring-gray-100 ${size === n ? 'bg-brand-50 text-brand-900 ring-brand-300' : 'bg-white ring-gray-200 hover:bg-gray-50'}`}
+              >
+                {n} GB
+              </button>
+            ))}
+          </div>
+          {QUOTA_CHOICES.some((n) => tooSmall(n, used)) && (
+            <p className="rounded-xl bg-gray-50 p-3 text-gray-600">Sizes that would leave the mailbox 90% full or more aren't available.</p>
+          )}
+          <div className="flex justify-end gap-2">
+            <button disabled={busy} className="rounded-full px-4 py-2.5 text-gray-700 hover:bg-gray-100" onClick={onClose}>
+              Cancel
+            </button>
+            <button
+              disabled={busy || size === current || tooSmall(size, used)}
+              className="rounded-full bg-brand-800 px-5 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-50"
+              onClick={() => onSave(person, size)}
+            >
+              {busy ? 'Saving…' : 'Save'}
+            </button>
+          </div>
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
+function PasswordBox({ result, onDone }: { result: CreatedStaff; onDone: () => void }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <div className="space-y-3">
+      <p>
+        Give this <b>temporary password</b> to <b>{result.email}</b>. They must change it at the next sign-in. It is shown only once.
+      </p>
+      <div className="flex items-center gap-2 rounded-xl bg-gray-50 px-3 py-3 font-mono text-base ring-1 ring-gray-200">
+        <span className="flex-1 select-all">{result.temporaryPassword}</span>
+        <button className="rounded-full p-1.5 hover:bg-gray-200" title="Copy" onClick={() => navigator.clipboard.writeText(result.temporaryPassword).then(() => setCopied(true))}>
+          {copied ? <Check size={18} className="text-green-600" /> : <Copy size={18} />}
+        </button>
+      </div>
+      <button className="w-full rounded-full bg-brand-800 px-4 py-2.5 font-medium text-white hover:bg-brand-900" onClick={onDone}>
+        Done
+      </button>
+    </div>
+  )
+}
+
 function AddStaffDialog({ open, onClose, getToken }: { open: boolean; onClose: () => void; getToken: () => string }) {
-  const { mounted, visible } = usePresence(open, 200)
   const qc = useQueryClient()
   const { notify } = useNotice()
   const [firstName, setFirstName] = useState('')
@@ -127,7 +364,6 @@ function AddStaffDialog({ open, onClose, getToken }: { open: boolean; onClose: (
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [created, setCreated] = useState<CreatedStaff | null>(null)
-  const [copied, setCopied] = useState(false)
   const suggested = suggestUsername(firstName, lastName)
 
   function close() {
@@ -139,7 +375,6 @@ function AddStaffDialog({ open, onClose, getToken }: { open: boolean; onClose: (
       setQuotaGB(2)
       setError('')
       setCreated(null)
-      setCopied(false)
     }, 250)
   }
 
@@ -159,76 +394,41 @@ function AddStaffDialog({ open, onClose, getToken }: { open: boolean; onClose: (
     }
   }
 
-  if (!mounted) return null
   const field = 'w-full rounded-xl bg-gray-50 px-3 py-2.5 outline-none ring-1 ring-gray-200 focus:bg-white focus:ring-2 focus:ring-brand-200'
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center">
-      <button aria-label="Close" className={`absolute inset-0 bg-black/30 transition-opacity duration-200 ${visible ? 'opacity-100' : 'opacity-0'}`} onClick={close} />
-      <div
-        className={`relative w-full max-w-md rounded-t-2xl bg-white p-6 shadow-xl transition duration-200 ease-out sm:rounded-2xl ${
-          visible ? 'translate-y-0 opacity-100' : 'translate-y-6 opacity-0'
-        }`}
-      >
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-semibold">{created ? 'Staff created' : 'Add staff'}</h2>
-          <button className="rounded-full p-1.5 hover:bg-gray-100" onClick={close} aria-label="Close">
-            <X size={18} />
-          </button>
-        </div>
-
-        {created ? (
-          <div className="space-y-3">
-            <p>
-              <b>{created.email}</b> is ready. Give this <b>temporary password</b> to the person. They must change it at first sign-in. It is shown
-              only once.
-            </p>
-            <div className="flex items-center gap-2 rounded-xl bg-gray-50 px-3 py-3 font-mono text-base ring-1 ring-gray-200">
-              <span className="flex-1 select-all">{created.temporaryPassword}</span>
-              <button
-                className="rounded-full p-1.5 hover:bg-gray-200"
-                title="Copy"
-                onClick={() => {
-                  navigator.clipboard.writeText(created.temporaryPassword).then(() => setCopied(true))
-                }}
-              >
-                {copied ? <Check size={18} className="text-green-600" /> : <Copy size={18} />}
-              </button>
-            </div>
-            <button className="w-full rounded-full bg-brand-800 px-4 py-2.5 font-medium text-white hover:bg-brand-900" onClick={close}>
-              Done
-            </button>
+    <Dialog open={open} title={created ? 'Staff created' : 'Add staff'} onClose={close}>
+      {created ? (
+        <PasswordBox result={created} onDone={close} />
+      ) : (
+        <form className="space-y-3" onSubmit={submit}>
+          <div className="grid grid-cols-2 gap-2">
+            <input className={field} placeholder="First name" value={firstName} onChange={(e) => setFirstName(e.target.value)} required />
+            <input className={field} placeholder="Last name" value={lastName} onChange={(e) => setLastName(e.target.value)} />
           </div>
-        ) : (
-          <form className="space-y-3" onSubmit={submit}>
-            <div className="grid grid-cols-2 gap-2">
-              <input className={field} placeholder="First name" value={firstName} onChange={(e) => setFirstName(e.target.value)} required />
-              <input className={field} placeholder="Last name" value={lastName} onChange={(e) => setLastName(e.target.value)} />
+          <div>
+            <div className="flex items-center rounded-xl bg-gray-50 ring-1 ring-gray-200 focus-within:bg-white focus-within:ring-2 focus-within:ring-brand-200">
+              <input className="min-w-0 flex-1 bg-transparent px-3 py-2.5 outline-none" placeholder={suggested || 'username'} value={username} onChange={(e) => setUsername(e.target.value)} />
+              <span className="pr-3 text-gray-500">@{OWN_DOMAIN}</span>
             </div>
-            <div>
-              <div className="flex items-center rounded-xl bg-gray-50 ring-1 ring-gray-200 focus-within:bg-white focus-within:ring-2 focus-within:ring-brand-200">
-                <input className="min-w-0 flex-1 bg-transparent px-3 py-2.5 outline-none" placeholder={suggested || 'username'} value={username} onChange={(e) => setUsername(e.target.value)} />
-                <span className="pr-3 text-gray-500">@{OWN_DOMAIN}</span>
-              </div>
-              <p className="mt-1 text-xs text-gray-500">Leave empty to use {suggested ? <b>{suggested}</b> : 'firstname.lastname'}.</p>
-            </div>
-            <label className="flex items-center justify-between gap-3">
-              <span className="text-gray-700">Mailbox size</span>
-              <select className="rounded-xl bg-gray-50 px-3 py-2 ring-1 ring-gray-200" value={quotaGB} onChange={(e) => setQuotaGB(Number(e.target.value))}>
-                {[1, 2, 5, 10].map((n) => (
-                  <option key={n} value={n}>
-                    {n} GB
-                  </option>
-                ))}
-              </select>
-            </label>
-            {error && <p className="rounded-xl bg-red-50 p-3 text-red-800">{error}</p>}
-            <button disabled={busy} className="w-full rounded-full bg-brand-800 px-4 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-50">
-              {busy ? 'Creating…' : 'Create staff'}
-            </button>
-          </form>
-        )}
-      </div>
-    </div>
+            <p className="mt-1 text-xs text-gray-500">Leave empty to use {suggested ? <b>{suggested}</b> : 'firstname.lastname'}.</p>
+          </div>
+          <label className="flex items-center justify-between gap-3">
+            <span className="text-gray-700">Mailbox size</span>
+            <select className="rounded-xl bg-gray-50 px-3 py-2 ring-1 ring-gray-200" value={quotaGB} onChange={(e) => setQuotaGB(Number(e.target.value))}>
+              {QUOTA_CHOICES.map((n) => (
+                <option key={n} value={n}>
+                  {n} GB
+                </option>
+              ))}
+            </select>
+          </label>
+          {error && <p className="rounded-xl bg-red-50 p-3 text-red-800">{error}</p>}
+          <button disabled={busy} className="w-full rounded-full bg-brand-800 px-4 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-50">
+            {busy ? 'Creating…' : 'Create staff'}
+          </button>
+        </form>
+      )}
+    </Dialog>
   )
 }

@@ -20,6 +20,7 @@ export const cfg = {
   stalwartApiKey: need('STALWART_API_KEY'),
   defaultQuotaGB: Number(process.env.DEFAULT_QUOTA_GB ?? 2),
   auditFile: process.env.AUDIT_FILE ?? '/data/audit.log',
+  timeZone: process.env.OFFICE_TIME_ZONE ?? 'Asia/Jakarta', // used in export file names
 }
 
 // Who may do what (Keycloak realm roles)

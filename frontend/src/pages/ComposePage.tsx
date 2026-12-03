@@ -4,14 +4,16 @@ import ComposeForm from '../components/ComposeForm'
 import { useEmail, useRefreshMail } from '../hooks/useMail'
 import { useMailApi } from '../hooks/useMailApi'
 import { useNotice } from '../hooks/useNotice'
-import { buildForward, buildReply, type ComposeInitial } from '../utils/compose'
+import { buildForward, buildFromDraft, buildReply, type ComposeInitial } from '../utils/compose'
 
 // /compose                                   -> new email
 // /compose?mode=reply|replyAll|forward&id=…  -> based on an existing email
+// /compose?draft=…                           -> continue a saved draft
 export default function ComposePage() {
   const [params] = useSearchParams()
-  const mode = params.get('mode') ?? 'new'
-  const id = params.get('id') ?? undefined
+  const draft = params.get('draft') ?? undefined
+  const mode = draft ? 'draft' : (params.get('mode') ?? 'new')
+  const id = draft ?? params.get('id') ?? undefined
   const back = `/mail/${params.get('back') ?? 'inbox'}`
 
   const { me } = useMailApi()
@@ -23,6 +25,7 @@ export default function ComposePage() {
   let initial: ComposeInitial | null = { mode: 'new' }
   if (mode !== 'new') {
     if (!original) initial = null
+    else if (mode === 'draft') initial = buildFromDraft(original)
     else if (mode === 'forward') initial = buildForward(original)
     else initial = buildReply(original, me.email, mode === 'replyAll')
   }
@@ -34,7 +37,15 @@ export default function ComposePage() {
           <ComposeForm
             key={`${mode}-${id ?? 'new'}`}
             initial={initial}
-            onCancel={() => navigate(-1)}
+            onCancel={(discarded) => {
+              if (discarded) notify('Draft discarded')
+              if (draft) navigate(back)
+              else navigate(-1)
+            }}
+            onSaved={() => {
+              notify('Draft saved')
+              navigate(back)
+            }}
             onSent={() => {
               refresh()
               notify('Email sent ✓')
@@ -42,7 +53,7 @@ export default function ComposePage() {
             }}
           />
         ) : (
-          <p className="text-gray-500">{isLoading ? 'Loading…' : 'Original email not found.'}</p>
+          <p className="text-gray-500">{isLoading ? 'Loading…' : draft ? 'This draft was sent or deleted.' : 'Original email not found.'}</p>
         )}
       </article>
     </AppLayout>

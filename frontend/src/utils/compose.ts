@@ -2,7 +2,7 @@ import type { Address, Attachment, EmailFull } from '../types/mail'
 import { bodyText, names, sizeText, when } from './format'
 
 export type ComposeInitial = {
-  mode: 'new' | 'reply' | 'replyAll' | 'forward'
+  mode: 'new' | 'reply' | 'replyAll' | 'forward' | 'draft'
   to?: string
   cc?: string
   subject?: string
@@ -11,6 +11,7 @@ export type ComposeInitial = {
   references?: string[]
   existing?: Attachment[] // attachments kept from the original (forward)
   originalId?: string
+  draftId?: string // set when continuing a saved draft
 }
 
 const addrList = (a: Address[] | null) => (a ?? []).map((x) => x.email)
@@ -56,5 +57,20 @@ export function buildForward(m: EmailFull): ComposeInitial {
       bodyText(m),
     existing: m.attachments ?? [],
     originalId: m.id,
+  }
+}
+
+// Continue a saved draft from the Drafts folder
+export function buildFromDraft(m: EmailFull): ComposeInitial {
+  return {
+    mode: 'draft',
+    to: addrList(m.to).join(', '),
+    cc: addrList(m.cc).join(', '),
+    subject: m.subject ?? '',
+    body: bodyText(m),
+    existing: m.attachments ?? [],
+    inReplyTo: m.inReplyTo ?? undefined,
+    references: m.references ?? undefined,
+    draftId: m.id,
   }
 }

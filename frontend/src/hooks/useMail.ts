@@ -38,6 +38,12 @@ export function useSearch(q: string) {
   return useQuery({ queryKey: ['search', q], queryFn: () => api!.search(filter!), enabled: !!api && !!filter })
 }
 
+// My mailbox storage (shown at the bottom of the sidebar)
+export function useStorage() {
+  const { api } = useMailApi()
+  return useQuery({ queryKey: ['storage'], queryFn: () => api!.getStorage(), enabled: !!api, refetchInterval: 120_000 })
+}
+
 // After any change (move, delete, send...), reload folder counts and lists.
 export function useRefreshMail() {
   const qc = useQueryClient()
@@ -45,6 +51,7 @@ export function useRefreshMail() {
     qc.invalidateQueries({ queryKey: ['mailboxes'] })
     qc.invalidateQueries({ queryKey: ['emails'] })
     qc.invalidateQueries({ queryKey: ['search'] })
+    qc.invalidateQueries({ queryKey: ['storage'] })
   }
 }
 

@@ -1,11 +1,10 @@
 import { useParams, useSearchParams } from 'react-router'
 import AppLayout from '../components/AppLayout'
-import EmailList from '../components/EmailList'
+import EmailList, { FolderChip } from '../components/EmailList'
 import MessageView from '../components/MessageView'
 import { LIMITS } from '../config'
 import { useMailboxes, useSearch } from '../hooks/useMail'
 import type { EmailSummary } from '../types/mail'
-import { label } from '../utils/format'
 import { parseSearch } from '../utils/search'
 
 // /search?q=…            -> results from all folders
@@ -39,11 +38,12 @@ export default function SearchPage() {
             emails={results}
             isLoading={isLoading}
             selectedId={emailId}
-            hrefFor={(id) => `/search/${id}${qs}`}
-            folderNameFor={(m) => {
-              const b = mailboxOf(m)
-              return b ? label(b) : undefined
+            hrefFor={(id) => {
+              const hit = results.find((r) => r.id === id)
+              const box = hit && mailboxOf(hit)
+              return box?.role === 'drafts' ? `/compose?draft=${id}&back=drafts` : `/search/${id}${qs}`
             }}
+            folderFor={mailboxOf}
             empty="No emails found. Try fewer or different words."
           />
         )}
@@ -51,7 +51,12 @@ export default function SearchPage() {
 
       <article className={`min-w-0 flex-1 overflow-y-auto p-4 md:p-6 ${emailId ? 'block' : 'hidden md:block'}`}>
         {emailId && selectedBox ? (
-          <MessageView key={emailId} id={emailId} mailbox={selectedBox} backTo={`/search${qs}`} backLabel="results" />
+          <>
+            <div className="mb-3 flex items-center gap-2 text-sm text-gray-500">
+              In <FolderChip mailbox={selectedBox} />
+            </div>
+            <MessageView key={emailId} id={emailId} mailbox={selectedBox} backTo={`/search${qs}`} backLabel="results" />
+          </>
         ) : (
           <div className="flex h-full flex-col items-center justify-center text-center text-gray-400">
             <p>Select a result to read it.</p>

@@ -18,6 +18,7 @@ export type EmailSummary = {
   keywords: Record<string, boolean>
   hasAttachment: boolean
   mailboxIds: Record<string, boolean>
+  to?: Address[] | null
 }
 
 export type BodyPart = { partId: string; type: string }
@@ -37,6 +38,7 @@ export type EmailFull = EmailSummary & {
   replyTo: Address[] | null
   messageId: string[] | null
   references: string[] | null
+  inReplyTo: string[] | null
   textBody: BodyPart[]
   htmlBody: BodyPart[]
   bodyValues: Record<string, { value: string }>

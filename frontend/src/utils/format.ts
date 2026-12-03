@@ -4,6 +4,7 @@ export const MB = 1024 * 1024
 export const mb = (bytes: number) => (bytes / MB).toFixed(1)
 export const sizeText = (bytes: number) => (bytes > MB ? `${mb(bytes)} MB` : `${Math.ceil(bytes / 1024)} KB`)
 export const when = (iso: string) => new Date(iso).toLocaleString()
+export const timeOnly = (d: Date) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 // Short date for lists: time if today, "2 Dec" this year, "2 Dec 2025" older
 export function shortDate(iso: string) {
   const d = new Date(iso)
@@ -40,7 +41,8 @@ export function sortMailboxes(list: Mailbox[]) {
 }
 
 // Name shown in the app (the folder keeps its standard role on the server)
-export const label = (m: Mailbox) => (m.role === 'junk' ? 'Spam' : m.name)
+const ROLE_LABEL: Record<string, string> = { junk: 'Spam', sent: 'Sent', trash: 'Trash' }
+export const label = (m: Mailbox) => (m.role && ROLE_LABEL[m.role]) || m.name
 // Part of the URL: /mail/inbox, /mail/spam, or the folder id for custom folders
 export const folderSlug = (m: Mailbox) => (m.role && ROLE_SLUG[m.role]) || m.id
 export const findFolder = (list: Mailbox[], slug?: string) => list.find((m) => folderSlug(m) === slug)

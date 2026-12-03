@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
 import { useMailboxes, useMarkSeen, useRefreshMail } from '../hooks/useMail'
 import { useMailApi } from '../hooks/useMailApi'
+import { useConfirm } from '../hooks/useConfirm'
 import { useMobileBar } from '../hooks/useMobileBar'
 import { useNotice } from '../hooks/useNotice'
 import type { EmailFull, Mailbox } from '../types/mail'
@@ -41,6 +42,7 @@ export default function MessageToolbar({ email, mailbox, backTo, backLabel }: Pr
   const navigate = useNavigate()
   const compose = useComposeLink(email, mailbox)
   const { notify, fail } = useNotice()
+  const confirm = useConfirm()
   const back = backTo ?? `/mail/${folderSlug(mailbox)}`
   const isSpam = mailbox.role === 'junk'
   const unread = !email.keywords?.$seen
@@ -66,11 +68,19 @@ export default function MessageToolbar({ email, mailbox, backTo, backLabel }: Pr
     }
   }
 
-  function remove() {
+  async function remove() {
     const trashId = roleId(mailboxes, 'trash')
-    if (trashId && mailbox.id !== trashId) return leaveWith(() => api!.move(email.id, trashId), 'Moved to Deleted Items')
-    if (!window.confirm('Delete this email permanently? This cannot be undone.')) return
-    return leaveWith(() => api!.destroy(email.id), 'Deleted permanently')
+    if (trashId && mailbox.id !== trashId) {
+      const ok = await confirm({
+        title: 'Move to Trash?',
+        message: 'You can still find it in Trash. It is deleted permanently after 30 days.',
+        confirmText: 'Move to Trash',
+      })
+      if (ok) await leaveWith(() => api!.move(email.id, trashId), 'Moved to Trash')
+      return
+    }
+    const ok = await confirm({ title: 'Delete permanently?', message: 'This email will be deleted for good. This cannot be undone.', confirmText: 'Delete', danger: true })
+    if (ok) await leaveWith(() => api!.destroy(email.id), 'Deleted permanently')
   }
 
   const inbox = mailboxes.find((m) => m.role === 'inbox')

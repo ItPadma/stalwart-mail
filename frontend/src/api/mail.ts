@@ -21,15 +21,40 @@ export type SendInput = {
   sentId: string
 }
 
-const SUMMARY_PROPS = ['from', 'subject', 'receivedAt', 'preview', 'keywords', 'hasAttachment', 'mailboxIds']
-const FULL_PROPS = [...SUMMARY_PROPS, 'to', 'cc', 'replyTo', 'messageId', 'references', 'textBody', 'htmlBody', 'bodyValues', 'attachments']
+export type DraftInput = Omit<SendInput, 'sentId' | 'originalId' | 'originalKeyword'>
+
+const SUMMARY_PROPS = ['from', 'to', 'subject', 'receivedAt', 'preview', 'keywords', 'hasAttachment', 'mailboxIds']
+const FULL_PROPS = [...SUMMARY_PROPS, 'to', 'cc', 'replyTo', 'messageId', 'references', 'inReplyTo', 'textBody', 'htmlBody', 'bodyValues', 'attachments']
 
 export function createMailApi(getToken: () => string, session: Session) {
   const accountId = mailAccountId(session)
   const call = (calls: MethodCall[]) => jmap(getToken(), session, calls)
 
+  // Upload new files; returns them as attachments for the email, and as Attachment objects for the form
+  async function uploadFiles(files: File[], onStatus: (text: string) => void): Promise<Attachment[]> {
+    const out: Attachment[] = []
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i]
+      onStatus(`Uploading ${i + 1}/${files.length}: ${f.name}…`)
+      const blob = await uploadBlob(getToken(), session, f)
+      out.push({ blobId: blob.blobId, name: f.name, size: f.size, type: f.type || 'application/octet-stream', cid: null, disposition: 'attachment' })
+    }
+    return out
+  }
+
   return {
     session,
+
+    // My storage use (JMAP Quotas, RFC 9425). null = the server gives no size limit to show.
+    async getStorage(): Promise<{ used: number; limit: number } | null> {
+      const QUOTA = 'urn:ietf:params:jmap:quota'
+      if (!session.capabilities[QUOTA]) return null
+      const quotaAccount = session.primaryAccounts[QUOTA] ?? accountId
+      const [[, res]] = await jmap(getToken(), session, [['Quota/get', { accountId: quotaAccount, ids: null }, 'q']], [QUOTA])
+      const list = res.list as { resourceType: string; scope: string; used: number; hardLimit: number }[]
+      const q = list.find((x) => x.resourceType === 'octets' && x.scope === 'account') ?? list.find((x) => x.resourceType === 'octets')
+      return q ? { used: q.used, limit: q.hardLimit } : null
+    },
 
     async getMailboxes(): Promise<Mailbox[]> {
       const [[, res]] = await call([
@@ -79,7 +104,7 @@ export function createMailApi(getToken: () => string, session: Session) {
       await call([['Email/set', { accountId, destroy: [id] }, 'd']])
     },
 
-    // Permanently delete every email in one folder (used for "Empty now" in Deleted Items / Spam)
+    // Permanently delete every email in one folder (used for "Empty now" in Trash / Spam)
     async emptyFolder(mailboxId: string): Promise<number> {
       let deleted = 0
       for (;;) {
@@ -95,45 +120,24 @@ export function createMailApi(getToken: () => string, session: Session) {
       return downloadBlob(getToken(), session, a.blobId, a.name || 'attachment', a.type)
     },
 
-    async send(input: SendInput, onStatus: (text: string) => void) {
-      const attachments = input.existing.map((f) => ({
-        blobId: f.blobId,
-        type: f.type || 'application/octet-stream',
-        name: f.name || 'attachment',
-        disposition: 'attachment',
-      }))
-      for (let i = 0; i < input.files.length; i++) {
-        const f = input.files[i]
-        onStatus(`Uploading ${i + 1}/${input.files.length}: ${f.name}…`)
-        const blob = await uploadBlob(getToken(), session, f)
-        attachments.push({ blobId: blob.blobId, type: f.type || 'application/octet-stream', name: f.name, disposition: 'attachment' })
-      }
+    // Save (or re-save) a draft. JMAP emails can't be edited, so a new draft replaces the old one.
+    async saveDraft(input: DraftInput, oldDraftId?: string): Promise<{ id: string; uploaded: Attachment[] }> {
+      const uploaded = await uploadFiles(input.files, () => {})
+      const create = draftEmail(input, [...input.existing, ...uploaded])
+      const [[, res]] = await call([['Email/set', { accountId, create: { draft: create }, ...(oldDraftId ? { destroy: [oldDraftId] } : {}) }, 'c']])
+      const id = res.created?.draft?.id
+      if (!id) throw new Error('Could not save the draft')
+      return { id, uploaded }
+    },
+
+    // Send. If the email was a saved draft, that draft is removed after sending.
+    async send(input: SendInput, onStatus: (text: string) => void, oldDraftId?: string) {
+      const uploaded = await uploadFiles(input.files, onStatus)
 
       onStatus('Sending…')
       const identityId = await getIdentityId(getToken(), session, input.fromEmail, input.fromName)
       const calls: MethodCall[] = [
-        [
-          'Email/set',
-          {
-            accountId,
-            create: {
-              draft: {
-                mailboxIds: { [input.draftsId]: true },
-                keywords: { $draft: true, $seen: true },
-                from: [{ name: input.fromName, email: input.fromEmail }],
-                to: input.to.map((email) => ({ email })),
-                ...(input.cc.length ? { cc: input.cc.map((email) => ({ email })) } : {}),
-                subject: input.subject,
-                ...(input.inReplyTo?.length ? { inReplyTo: input.inReplyTo } : {}),
-                ...(input.references?.length ? { references: input.references } : {}),
-                bodyValues: { body: { value: input.body } },
-                textBody: [{ partId: 'body', type: 'text/plain' }],
-                attachments,
-              },
-            },
-          },
-          'c',
-        ],
+        ['Email/set', { accountId, create: { draft: draftEmail(input, [...input.existing, ...uploaded]) } }, 'c'],
         [
           'EmailSubmission/set',
           {
@@ -146,6 +150,7 @@ export function createMailApi(getToken: () => string, session: Session) {
           's',
         ],
       ]
+      if (oldDraftId) calls.push(['Email/set', { accountId, destroy: [oldDraftId] }, 'x'])
       if (input.originalId && input.originalKeyword) {
         calls.push(['Email/set', { accountId, update: { [input.originalId]: { [`keywords/${input.originalKeyword}`]: true } } }, 'o'])
       }
@@ -155,3 +160,20 @@ export function createMailApi(getToken: () => string, session: Session) {
 }
 
 export type MailApi = ReturnType<typeof createMailApi>
+
+// The email object for Email/set (used for drafts and for sending)
+function draftEmail(input: DraftInput, files: Pick<Attachment, 'blobId' | 'name' | 'type'>[]) {
+  return {
+    mailboxIds: { [input.draftsId]: true },
+    keywords: { $draft: true, $seen: true },
+    from: [{ name: input.fromName, email: input.fromEmail }],
+    ...(input.to.length ? { to: input.to.map((email) => ({ email })) } : {}),
+    ...(input.cc.length ? { cc: input.cc.map((email) => ({ email })) } : {}),
+    subject: input.subject,
+    ...(input.inReplyTo?.length ? { inReplyTo: input.inReplyTo } : {}),
+    ...(input.references?.length ? { references: input.references } : {}),
+    bodyValues: { body: { value: input.body } },
+    textBody: [{ partId: 'body', type: 'text/plain' }],
+    attachments: files.map((f) => ({ blobId: f.blobId, type: f.type || 'application/octet-stream', name: f.name || 'attachment', disposition: 'attachment' })),
+  }
+}

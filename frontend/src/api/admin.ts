@@ -6,6 +6,7 @@ export type StaffMember = {
   firstName: string
   lastName: string
   enabled: boolean
+  status: 'active' | 'disabled' | 'left'
   createdAt: number | null
   mailbox: { id: string; quotaBytes: number | null; usedBytes: number } | null
 }
@@ -31,4 +32,12 @@ async function request<T>(token: string, path: string, init?: RequestInit): Prom
 export const adminApi = {
   listStaff: (token: string, search = '') => request<StaffMember[]>(token, `/staff${search ? `?search=${encodeURIComponent(search)}` : ''}`),
   createStaff: (token: string, input: NewStaff) => request<CreatedStaff>(token, '/staff', { method: 'POST', body: JSON.stringify(input) }),
+  resetPassword: (token: string, id: string) => request<CreatedStaff>(token, `/staff/${id}/reset-password`, { method: 'POST' }),
+  disable: (token: string, id: string) => request<{ ok: true }>(token, `/staff/${id}/disable`, { method: 'POST' }),
+  enable: (token: string, id: string) => request<{ ok: true }>(token, `/staff/${id}/enable`, { method: 'POST' }),
+  leaver: (token: string, id: string) => request<{ ok: true }>(token, `/staff/${id}/leaver`, { method: 'POST' }),
+  reactivate: (token: string, id: string) => request<CreatedStaff>(token, `/staff/${id}/reactivate`, { method: 'POST' }),
+  exportLink: (token: string, id: string) => request<{ url: string }>(token, `/staff/${id}/export`, { method: 'POST' }),
+  setQuota: (token: string, id: string, quotaGB: number) =>
+    request<{ ok: true }>(token, `/staff/${id}/quota`, { method: 'PATCH', body: JSON.stringify({ quotaGB }) }),
 }

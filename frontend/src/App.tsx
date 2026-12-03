@@ -2,6 +2,7 @@ import { useEffect, type ReactNode } from 'react'
 import { useAuth } from 'react-oidc-context'
 import { Navigate, Route, Routes } from 'react-router'
 import { BRAND } from './config'
+import { ConfirmProvider } from './hooks/useConfirm'
 import { NoticeProvider } from './hooks/useNotice'
 import AdminStaffPage from './pages/AdminStaffPage'
 import ComposePage from './pages/ComposePage'
@@ -52,6 +53,7 @@ export default function App() {
 
   return (
     <NoticeProvider>
+      <ConfirmProvider>
       <Routes>
         <Route path="/mail/:folder" element={<MailPage />} />
         <Route path="/mail/:folder/:emailId" element={<MailPage />} />
@@ -61,6 +63,7 @@ export default function App() {
         <Route path="/admin/staff" element={<AdminStaffPage />} />
         <Route path="*" element={<Navigate to="/mail/inbox" replace />} />
       </Routes>
+      </ConfirmProvider>
     </NoticeProvider>
   )
 }

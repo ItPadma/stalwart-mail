@@ -45,12 +45,12 @@ export function mailAccountId(session: Session): string {
   return session.primaryAccounts['urn:ietf:params:jmap:mail']
 }
 
-export async function jmap(token: string, session: Session, calls: MethodCall[]): Promise<MethodResponse[]> {
+export async function jmap(token: string, session: Session, calls: MethodCall[], extra: string[] = []): Promise<MethodResponse[]> {
   for (let attempt = 0; ; attempt++) {
     const r = await send(localPath(session.apiUrl), {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ using: USING, methodCalls: calls }),
+      body: JSON.stringify({ using: [...USING, ...extra], methodCalls: calls }),
     })
     const busyHttp = r.status === 429 || r.status === 503
     if (busyHttp && attempt < BUSY_RETRIES.length) {

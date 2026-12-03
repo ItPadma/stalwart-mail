@@ -1,8 +1,8 @@
-import { Inbox, Loader2, Paperclip } from 'lucide-react'
+import { Archive, FileText, Folder, Inbox, Loader2, Paperclip, Send, ShieldAlert, Trash2, type LucideIcon } from 'lucide-react'
 import { Fragment, useEffect, useRef, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import type { EmailSummary } from '../types/mail'
-import { dateGroup, firstName, shortDate } from '../utils/format'
+import type { EmailSummary, Mailbox } from '../types/mail'
+import { dateGroup, firstName, label, shortDate } from '../utils/format'
 import Avatar from './Avatar'
 
 type Props = {
@@ -10,7 +10,8 @@ type Props = {
   isLoading: boolean
   selectedId?: string
   hrefFor: (id: string) => string
-  folderNameFor?: (m: EmailSummary) => string | undefined // search: show which folder
+  folderFor?: (m: EmailSummary) => Mailbox | undefined // search: show which folder the email is in
+  showRecipients?: boolean // Sent and Drafts: show "To: …" instead of the sender
   actionsFor?: (m: EmailSummary) => ReactNode // quick actions shown on hover (laptop)
   empty: string
   hasMore?: boolean
@@ -22,7 +23,7 @@ const SHIMMER = 'animate-shimmer bg-[linear-gradient(90deg,#f3f4f6_25%,#e5e7eb_4
 
 // The list of emails (used by folders and search), grouped by date
 export default function EmailList(p: Props) {
-  const { emails, isLoading, selectedId, hrefFor, folderNameFor, actionsFor, empty, hasMore, loadingMore, onLoadMore } = p
+  const { emails, isLoading, selectedId, hrefFor, folderFor, showRecipients, actionsFor, empty, hasMore, loadingMore, onLoadMore } = p
   const sentinel = useRef<HTMLDivElement>(null)
 
   // Endless scrolling: load the next page when the bottom becomes visible
@@ -53,7 +54,7 @@ export default function EmailList(p: Props) {
 
   if (emails.length === 0) {
     return (
-      <div className="flex animate-fade-in flex-col items-center gap-2 p-10 text-gray-400">
+      <div className="flex flex-1 animate-fade-in flex-col items-center justify-center gap-2 p-10 text-center text-gray-400">
         <Inbox size={40} />
         <p>{empty}</p>
       </div>
@@ -66,8 +67,8 @@ export default function EmailList(p: Props) {
       {emails.map((m, index) => {
         const unread = !m.keywords?.$seen
         const selected = selectedId === m.id
-        const who = firstName(m.from)
-        const folder = folderNameFor?.(m)
+        const who = showRecipients ? (m.to?.length ? `To: ${firstName(m.to)}${m.to.length > 1 ? ` +${m.to.length - 1}` : ''}` : '(no recipient)') : firstName(m.from)
+        const folder = folderFor?.(m)
         const group = dateGroup(m.receivedAt)
         const showGroup = group !== lastGroup
         lastGroup = group
@@ -89,10 +90,13 @@ export default function EmailList(p: Props) {
                       : 'bg-gray-100/80 text-gray-600 hover:bg-white hover:shadow-sm'
                 }`}
               >
-                <Avatar name={who} />
+                <Avatar name={showRecipients ? firstName(m.to ?? null) : who} />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline justify-between gap-2">
-                    <span className={`truncate ${unread ? 'font-semibold text-gray-900' : 'text-gray-600'}`}>{who}</span>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className={`truncate ${unread ? 'font-semibold text-gray-900' : 'text-gray-600'}`}>{who}</span>
+                      {folder && <FolderChip mailbox={folder} />}
+                    </span>
                     <span className={`shrink-0 text-xs ${unread ? 'font-semibold text-brand-800' : 'text-gray-500'}`}>{shortDate(m.receivedAt)}</span>
                   </div>
                   <div className="flex items-center gap-1">
@@ -101,7 +105,6 @@ export default function EmailList(p: Props) {
                     {m.hasAttachment && <Paperclip size={14} className="shrink-0 text-gray-500" />}
                   </div>
                   <div className="flex items-center gap-2">
-                    {folder && <span className="shrink-0 rounded-full bg-gray-100 px-2 text-xs text-gray-600">{folder}</span>}
                     <span className="truncate text-gray-500">{m.preview}</span>
                   </div>
                 </div>
@@ -122,5 +125,25 @@ export default function EmailList(p: Props) {
         </div>
       )}
     </>
+  )
+}
+
+// Small coloured label: where this email is (used in search results)
+const CHIP: Record<string, { icon: LucideIcon; style: string }> = {
+  inbox: { icon: Inbox, style: 'bg-brand-50 text-brand-800' },
+  sent: { icon: Send, style: 'bg-sky-50 text-sky-800' },
+  drafts: { icon: FileText, style: 'bg-gray-100 text-gray-700' },
+  archive: { icon: Archive, style: 'bg-gray-100 text-gray-700' },
+  junk: { icon: ShieldAlert, style: 'bg-amber-50 text-amber-800' },
+  trash: { icon: Trash2, style: 'bg-red-50 text-red-700' },
+}
+
+export function FolderChip({ mailbox }: { mailbox: Mailbox }) {
+  const c = (mailbox.role && CHIP[mailbox.role]) || { icon: Folder, style: 'bg-gray-100 text-gray-700' }
+  const Icon = c.icon
+  return (
+    <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${c.style}`}>
+      <Icon size={12} /> {label(mailbox)}
+    </span>
   )
 }

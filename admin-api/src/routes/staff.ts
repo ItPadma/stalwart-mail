@@ -1,27 +1,43 @@
-import { Router } from 'express'
+import { Router, type Response } from 'express'
 import { z } from 'zod'
 import { audit } from '../audit.js'
 import { requireRole, type Admin } from '../auth.js'
 import { cfg, ROLES } from '../config.js'
 import { kc } from '../keycloak.js'
-import { createUser, listAccounts } from '../stalwart.js'
+import { createUser, folders, listAccounts, updateAccount, type StalwartAccount } from '../stalwart.js'
+import { createExportLink } from './export.js'
 import { tempPassword, usernameFrom } from '../util.js'
 
 export const staff = Router()
 const GB = 1024 * 1024 * 1024
+const LEFT_PREFIX = 'left-' // a deactivated person's mailbox is renamed to left-<username>: kept, but the address no longer receives mail
+const ADMIN_ROLES: string[] = Object.values(ROLES)
+
+const ADMINS = [ROLES.superAdmin, ROLES.admin]
+const HELPDESK_UP = [ROLES.superAdmin, ROLES.admin, ROLES.helpdesk]
+
+type Status = 'active' | 'disabled' | 'left'
+
+function mailboxOf(username: string, accounts: StalwartAccount[]) {
+  const name = username.toLowerCase()
+  const active = accounts.find((a) => a.name.toLowerCase() === name)
+  const left = accounts.find((a) => a.name.toLowerCase() === LEFT_PREFIX + name)
+  return { active, left }
+}
 
 // GET /admin-api/staff?search=sari  -> people from Keycloak, joined with their Stalwart mailbox
-staff.get('/', requireRole(ROLES.superAdmin, ROLES.admin, ROLES.helpdesk), async (req, res) => {
+staff.get('/', requireRole(...HELPDESK_UP), async (req, res) => {
   const search = typeof req.query.search === 'string' ? req.query.search.trim() : ''
   const client = await kc()
   const [users, accounts] = await Promise.all([client.users.find({ max: 500, ...(search ? { search } : {}) }), listAccounts()])
-  const byName = new Map(accounts.map((a) => [a.name.toLowerCase(), a]))
 
   res.json(
     users
       .filter((u) => u.username && !u.username.startsWith('service-account-'))
       .map((u) => {
-        const box = byName.get(u.username!.toLowerCase())
+        const { active, left } = mailboxOf(u.username!, accounts)
+        const box = active ?? left
+        const status: Status = !active && left ? 'left' : u.enabled ? 'active' : 'disabled'
         return {
           id: u.id,
           username: u.username,
@@ -29,10 +45,9 @@ staff.get('/', requireRole(ROLES.superAdmin, ROLES.admin, ROLES.helpdesk), async
           firstName: u.firstName ?? '',
           lastName: u.lastName ?? '',
           enabled: u.enabled ?? false,
+          status,
           createdAt: u.createdTimestamp ?? null,
-          mailbox: box
-            ? { id: box.id, quotaBytes: box.quotas?.maxDiskQuota ?? null, usedBytes: box.usedDiskQuota ?? 0 }
-            : null,
+          mailbox: box ? { id: box.id, quotaBytes: box.quotas?.maxDiskQuota ?? null, usedBytes: box.usedDiskQuota ?? 0 } : null,
         }
       })
       .sort((a, b) => a.username!.localeCompare(b.username!)),
@@ -54,18 +69,20 @@ const CreateStaff = z.object({
 
 // POST /admin-api/staff  -> Keycloak user (temporary password) + Stalwart mailbox with quota.
 // If the mailbox fails, the Keycloak user is removed again, so nothing is left half-created.
-staff.post('/', requireRole(ROLES.superAdmin, ROLES.admin), async (req, res) => {
+staff.post('/', requireRole(...ADMINS), async (req, res) => {
   const admin = res.locals.admin as Admin
   const parsed = CreateStaff.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join('; ') })
   const input = parsed.data
   const username = input.username || usernameFrom(input.firstName, input.lastName)
   if (!username) return res.status(400).json({ error: 'Could not make a username from that name' })
+  if (username.startsWith(LEFT_PREFIX)) return res.status(400).json({ error: `Usernames cannot start with "${LEFT_PREFIX}"` })
   const email = `${username}@${cfg.mailDomain}`
 
   const client = await kc()
   if ((await client.users.find({ username, exact: true })).length > 0) return res.status(409).json({ error: `${username} already exists in Keycloak` })
-  if ((await listAccounts()).some((a) => a.name.toLowerCase() === username)) return res.status(409).json({ error: `${username} already has a mailbox` })
+  const { active, left } = mailboxOf(username, await listAccounts())
+  if (active || left) return res.status(409).json({ error: `${username} already has a mailbox${left ? ' (from a former employee)' : ''}` })
 
   const password = tempPassword()
   let keycloakId: string | undefined
@@ -92,3 +109,145 @@ staff.post('/', requireRole(ROLES.superAdmin, ROLES.admin), async (req, res) => 
   res.status(201).json({ username, email, temporaryPassword: password })
 })
 
+// ---------- Actions on one person ----------
+
+// Loads the target and applies the safety rules:
+// nobody acts on their own account, and only a super admin may act on another admin.
+async function loadTarget(rawId: string | string[], res: Response) {
+  const id = Array.isArray(rawId) ? rawId[0] : rawId
+  const admin = res.locals.admin as Admin
+  const client = await kc()
+  const user = await client.users.findOne({ id })
+  if (!user?.username) {
+    res.status(404).json({ error: 'Person not found' })
+    return null
+  }
+  const email = user.email ?? `${user.username}@${cfg.mailDomain}`
+  if (email.toLowerCase() === admin.email.toLowerCase()) {
+    res.status(400).json({ error: "You can't do this to your own account." })
+    return null
+  }
+  const roles = (await client.users.listRealmRoleMappings({ id })).map((r) => r.name ?? '')
+  if (roles.some((r) => ADMIN_ROLES.includes(r)) && !admin.roles.includes(ROLES.superAdmin)) {
+    res.status(403).json({ error: 'Only a super admin can change an admin account.' })
+    return null
+  }
+  return { client, user, email, username: user.username, admin }
+}
+
+// POST /:id/reset-password -> new temporary password, must be changed, signed out everywhere
+staff.post('/:id/reset-password', requireRole(...HELPDESK_UP), async (req, res) => {
+  const t = await loadTarget(req.params.id, res)
+  if (!t) return
+  const password = tempPassword()
+  try {
+    await t.client.users.resetPassword({ id: t.user.id!, credential: { type: 'password', value: password, temporary: true } })
+    await t.client.users.logout({ id: t.user.id! })
+  } catch (e) {
+    await audit(t.admin, 'staff.resetPassword', t.email, 'failed', String(e))
+    throw e
+  }
+  await audit(t.admin, 'staff.resetPassword', t.email, 'ok')
+  res.json({ username: t.username, email: t.email, temporaryPassword: password })
+})
+
+// POST /:id/disable and /:id/enable -> block or allow sign-in (mail keeps arriving)
+for (const action of ['disable', 'enable'] as const) {
+  staff.post(`/:id/${action}`, requireRole(...ADMINS), async (req, res) => {
+    const t = await loadTarget(req.params.id, res)
+    if (!t) return
+    try {
+      await t.client.users.update({ id: t.user.id! }, { enabled: action === 'enable' })
+      if (action === 'disable') await t.client.users.logout({ id: t.user.id! })
+    } catch (e) {
+      await audit(t.admin, `staff.${action}`, t.email, 'failed', String(e))
+      throw e
+    }
+    await audit(t.admin, `staff.${action}`, t.email, 'ok')
+    res.json({ ok: true })
+  })
+}
+
+// PATCH /:id/quota { quotaGB } -> new mailbox size
+const Quota = z.object({ quotaGB: z.number().min(0.5).max(100) })
+staff.patch('/:id/quota', requireRole(...ADMINS), async (req, res) => {
+  const parsed = Quota.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ error: 'quotaGB must be between 0.5 and 100' })
+  const t = await loadTarget(req.params.id, res)
+  if (!t) return
+  const { active } = mailboxOf(t.username, await listAccounts())
+  const box = active
+  if (!box) return res.status(409).json({ error: `${t.username} is deactivated or has no mailbox, so the size can't be changed` })
+  if (!t.user.enabled) return res.status(409).json({ error: `${t.username} is suspended, so the size can't be changed` })
+  const newBytes = Math.round(parsed.data.quotaGB * GB)
+  const used = box.usedDiskQuota ?? 0
+  // The new size must leave the mailbox below 90% full (same as the red bar in Admin › Staff)
+  if (used >= newBytes * 0.9) {
+    const usedGB = (used / GB).toFixed(1)
+    return res.status(400).json({ error: `This mailbox already uses ${usedGB} GB. Choose a size that leaves it below 90% full (at least ${Math.ceil(used / 0.9 / GB * 10) / 10} GB).` })
+  }
+  try {
+    await updateAccount(box.id, { quotas: { maxDiskQuota: Math.round(parsed.data.quotaGB * GB) } })
+  } catch (e) {
+    await audit(t.admin, 'staff.quota', t.email, 'failed', String(e))
+    throw e
+  }
+  await audit(t.admin, 'staff.quota', t.email, 'ok', `${parsed.data.quotaGB} GB`)
+  res.json({ ok: true })
+})
+
+// POST /:id/leaver ("Deactivate") -> sign-in disabled + signed out; mailbox kept (renamed), so new mail to the address is rejected
+staff.post('/:id/leaver', requireRole(...ADMINS), async (req, res) => {
+  const t = await loadTarget(req.params.id, res)
+  if (!t) return
+  const { active, left } = mailboxOf(t.username, await listAccounts())
+  if (left && !active) return res.status(409).json({ error: `${t.username} is already deactivated` })
+  try {
+    await t.client.users.update({ id: t.user.id! }, { enabled: false })
+    await t.client.users.logout({ id: t.user.id! })
+    if (active) await updateAccount(active.id, { name: LEFT_PREFIX + t.username })
+  } catch (e) {
+    await audit(t.admin, 'staff.leaver', t.email, 'failed', String(e))
+    throw e
+  }
+  await audit(t.admin, 'staff.leaver', t.email, 'ok', active ? `mailbox kept as ${LEFT_PREFIX}${t.username}` : 'no mailbox')
+  res.json({ ok: true })
+})
+
+// POST /:id/reactivate -> deactivated person back: mailbox renamed back, sign-in on, new temporary password.
+// Mail sent to them while deactivated was rejected, so it is not in the mailbox.
+staff.post('/:id/reactivate', requireRole(...ADMINS), async (req, res) => {
+  const t = await loadTarget(req.params.id, res)
+  if (!t) return
+  const { active, left } = mailboxOf(t.username, await listAccounts())
+  if (!left) return res.status(409).json({ error: `${t.username} is not deactivated` })
+  if (active) return res.status(409).json({ error: `The address ${t.email} is already used by another mailbox` })
+  const password = tempPassword()
+  await updateAccount(left.id, { name: t.username })
+  try {
+    await t.client.users.update({ id: t.user.id! }, { enabled: true })
+    await t.client.users.resetPassword({ id: t.user.id!, credential: { type: 'password', value: password, temporary: true } })
+  } catch (e) {
+    await updateAccount(left.id, { name: LEFT_PREFIX + t.username }).catch(() => {}) // undo the rename
+    await t.client.users.update({ id: t.user.id! }, { enabled: false }).catch(() => {})
+    await audit(t.admin, 'staff.reactivate', t.email, 'failed', String(e))
+    throw e
+  }
+  await audit(t.admin, 'staff.reactivate', t.email, 'ok')
+  res.json({ username: t.username, email: t.email, temporaryPassword: password })
+})
+
+// POST /:id/export -> one-time download link for a deactivated person's mailbox (super admin only)
+staff.post('/:id/export', requireRole(ROLES.superAdmin), async (req, res) => {
+  const t = await loadTarget(req.params.id, res)
+  if (!t) return
+  const { active, left } = mailboxOf(t.username, await listAccounts())
+  if (!left || active) return res.status(409).json({ error: 'Only the mailbox of a deactivated person can be exported' })
+  try {
+    await folders(left.id) // check access now, so a missing permission shows as a clear message
+  } catch (e) {
+    await audit(t.admin, 'staff.export', t.email, 'failed', String(e))
+    return res.status(502).json({ error: e instanceof Error ? e.message : String(e) })
+  }
+  res.json({ url: createExportLink({ accountId: left.id, username: t.username, email: t.email, admin: t.admin }) })
+})

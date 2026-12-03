@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 import { useNavigate } from 'react-router'
 import { useEmails, useMailboxes, useMarkSeen, useRefreshMail } from '../hooks/useMail'
 import { useMailApi } from '../hooks/useMailApi'
+import { useConfirm } from '../hooks/useConfirm'
 import { useMinDuration } from '../hooks/useMinDuration'
 import { useNotice } from '../hooks/useNotice'
 import type { EmailSummary, Mailbox } from '../types/mail'
@@ -23,6 +24,7 @@ export default function MessageList({ mailbox, selectedId, className = '' }: { m
   const markSeen = useMarkSeen()
   const navigate = useNavigate()
   const { notify, fail } = useNotice()
+  const confirm = useConfirm()
   const slug = folderSlug(mailbox)
   const isSpam = mailbox.role === 'junk'
   const refreshing = useMinDuration(isFetching && !isLoading) // visible at least 0.6 s
@@ -45,15 +47,29 @@ export default function MessageList({ mailbox, selectedId, className = '' }: { m
     }
   }
 
-  function remove(m: EmailSummary) {
+  async function remove(m: EmailSummary) {
     const trashId = roleId(mailboxes, 'trash')
-    if (trashId && mailbox.id !== trashId) return act(() => api!.move(m.id, trashId), 'Moved to Deleted Items', m.id)
-    if (!window.confirm('Delete this email permanently? This cannot be undone.')) return
-    return act(() => api!.destroy(m.id), 'Deleted permanently', m.id)
+    if (trashId && mailbox.id !== trashId) {
+      const ok = await confirm({
+        title: 'Move to Trash?',
+        message: 'You can still find it in Trash. It is deleted permanently after 30 days.',
+        confirmText: 'Move to Trash',
+      })
+      if (ok) await act(() => api!.move(m.id, trashId), 'Moved to Trash', m.id)
+      return
+    }
+    const ok = await confirm({ title: 'Delete permanently?', message: 'This email will be deleted for good. This cannot be undone.', confirmText: 'Delete', danger: true })
+    if (ok) await act(() => api!.destroy(m.id), 'Deleted permanently', m.id)
   }
 
   async function emptyNow() {
-    if (!window.confirm(`Permanently delete all ${mailbox.totalEmails} email(s) in ${label(mailbox)}? This cannot be undone.`)) return
+    const ok = await confirm({
+      title: `Empty ${label(mailbox)}?`,
+      message: `All ${mailbox.totalEmails} email(s) in ${label(mailbox)} will be deleted for good. This cannot be undone.`,
+      confirmText: 'Empty now',
+      danger: true,
+    })
+    if (!ok) return
     try {
       const n = await api!.emptyFolder(mailbox.id)
       refresh()
@@ -101,7 +117,7 @@ export default function MessageList({ mailbox, selectedId, className = '' }: { m
       <div className="relative h-0.5 overflow-hidden bg-transparent">
         {refreshing && <div className="absolute inset-y-0 left-0 w-1/4 animate-progress rounded-full bg-brand-600" />}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto bg-gray-50 pb-2">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-gray-50 pb-2">
         {autoDeletes && (
           <div className="mx-2 mt-2 flex animate-fade-in items-center gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900">
             <Clock size={14} className="shrink-0" />
@@ -117,9 +133,10 @@ export default function MessageList({ mailbox, selectedId, className = '' }: { m
           emails={emails}
           isLoading={isLoading}
           selectedId={selectedId}
-          hrefFor={(id) => `/mail/${slug}/${id}`}
+          hrefFor={(id) => (mailbox.role === 'drafts' ? `/compose?draft=${id}&back=${slug}` : `/mail/${slug}/${id}`)}
+          showRecipients={mailbox.role === 'sent' || mailbox.role === 'drafts'}
           actionsFor={actionsFor}
-          empty="No emails in this folder."
+          empty={mailbox.role === 'drafts' ? 'No drafts. Emails you start writing are saved here automatically.' : 'No emails in this folder.'}
           hasMore={hasNextPage}
           loadingMore={isFetchingNextPage}
           onLoadMore={fetchNextPage}
