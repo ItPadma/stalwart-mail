@@ -3,9 +3,16 @@ import { readFile } from 'node:fs/promises'
 import type { Request, Response } from 'express'
 import { cfg, ROLES } from '../config.js'
 import { kc } from '../keycloak.js'
+import { audit } from '../audit.js'
+import type { Admin } from '../auth.js'
+import { inspect, isReleased, RELEASE_HEADER, store } from '../quarantine.js'
 import { listMailingLists } from '../stalwart.js'
 
-// Stalwart MTA Hook (stage "rcpt"): who may send to a group account (e.g. all-staff@)?
+// Stalwart MTA Hook.
+// Stage "data": virus scan + risky file types -> quarantine (see quarantine.ts).
+//   incoming (sender not signed in): risky or virus -> held in quarantine (virus = delete-only)
+//   outgoing (staff signed in):      virus -> refused with a message; risky -> held for admin approval
+// Stage "rcpt": who may send to a group account (e.g. all-staff@)?
 //   - outside senders (not signed in): refused
 //   - admins and super admins: allowed
 //   - "Everyone in the company can send" ticked: every signed-in staff member allowed
@@ -66,14 +73,28 @@ export async function refusal(sender: string | null, recipient: string): Promise
 const accept = { action: 'accept' }
 const reject = (message: string) => ({ action: 'reject', response: { status: 550, enhanced_status: '5.7.1', message } })
 
+const SYSTEM: Admin = { email: 'system (mail scan)', name: 'system', roles: [] }
+
 export async function mtaHook(req: Request, res: Response) {
   if (!cfg.mtaHookSecret || !authorized(req)) return res.status(401).json({ error: 'unauthorized' })
+  const stage = String(req.body?.context?.stage ?? '').toLowerCase()
+  const login = req.body?.context?.sasl?.login as string | undefined
+  const sender = login ? (login.includes('@') ? login : `${login}@${cfg.mailDomain}`).toLowerCase() : null
+
+  if (stage === 'data') {
+    try {
+      return res.json(await dataStage(req.body, sender))
+    } catch (e) {
+      // Never deliver an unchecked email: answer with an error, Stalwart tells the sender to try again later
+      console.error('mta-hook data error:', e)
+      return res.status(500).json({ error: 'scan failed' })
+    }
+  }
+
   try {
     const to = (req.body?.envelope?.to ?? []) as { address: string }[]
     const rcpt = to[to.length - 1]?.address // the recipient of this RCPT TO
     if (!rcpt) return res.json(accept)
-    const login = req.body?.context?.sasl?.login as string | undefined
-    const sender = login ? (login.includes('@') ? login : `${login}@${cfg.mailDomain}`) : null
     const reason = await refusal(sender, rcpt)
     return res.json(reason ? reject(reason) : accept)
   } catch (e) {
@@ -81,6 +102,33 @@ export async function mtaHook(req: Request, res: Response) {
     console.error('mta-hook error, accepting:', e)
     return res.json(accept)
   }
+}
+
+async function dataStage(body: any, sender: string | null) {
+  const headers = (body?.message?.headers ?? []) as [string, string][]
+  const mark = headers.find(([n]) => n.toLowerCase() === RELEASE_HEADER.toLowerCase())
+  if (mark && isReleased(mark[1])) return accept // released from quarantine by an admin
+
+  const raw = Buffer.from(headers.map(([n, v]) => `${n}:${v}`).join('') + '\r\n' + String(body?.message?.contents ?? ''), 'utf8')
+  const verdict = await inspect(raw)
+  if (!verdict.held) return accept
+
+  const to = ((body?.envelope?.to ?? []) as { address: string }[]).map((t) => t.address)
+  const mailFrom = String(body?.envelope?.from?.address ?? '')
+  if (sender && verdict.virus) {
+    await audit(SYSTEM, 'scan.refused', sender, 'ok', `virus ${verdict.virus} to ${to.join(', ')}`)
+    return reject(`Your email contains a virus (${verdict.virus}). Please contact your administrator.`)
+  }
+  const held = await store(raw, {
+    direction: sender ? 'outgoing' : 'incoming',
+    mailFrom,
+    to,
+    ...(sender ? { sender } : {}),
+    attachments: verdict.attachments,
+    reasons: verdict.reasons,
+  })
+  await audit(SYSTEM, 'quarantine.hold', to.join(', '), 'ok', `${held.id} from ${mailFrom}: ${verdict.reasons.map((r) => r.detail).join('; ')}`)
+  return { action: 'discard' } // Stalwart answers "queued" and drops it: the copy is safe in quarantine
 }
 
 // Web app, before Send: which of these recipients would be refused for the signed-in person?

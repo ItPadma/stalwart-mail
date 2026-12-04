@@ -1,5 +1,8 @@
 import { Archive, Cloud, FileText, Folder, Inbox, Pencil, Send, ShieldAlert, Trash2, User, Users, UsersRound, type LucideIcon } from 'lucide-react'
 import { NavLink, useNavigate } from 'react-router'
+import { useQuery } from '@tanstack/react-query'
+import { useAuth } from 'react-oidc-context'
+import { adminApi } from '../api/admin'
 import { sharedLabel } from '../hooks/useAccount'
 import { useMailboxes, useStorage } from '../hooks/useMail'
 import { useMailApi } from '../hooks/useMailApi'
@@ -50,6 +53,11 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             <UsersRound size={18} className="mt-0.5 shrink-0" />
             <span className="flex-1 leading-snug">Shared &amp; group accounts</span>
           </NavLink>
+          <NavLink to="/admin/quarantine" onClick={onNavigate} className={wrapLinkClass}>
+            <ShieldAlert size={18} className="mt-0.5 shrink-0" />
+            <span className="flex-1 leading-snug">Quarantine</span>
+            <QuarantineBadge />
+          </NavLink>
         </>
       )}
 
@@ -60,6 +68,18 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
 
 const linkClass = ({ isActive }: { isActive: boolean }) =>
   `mb-0.5 flex items-center gap-3 rounded-full px-3 py-2 transition-colors duration-150 ${isActive ? 'bg-brand-100 font-semibold text-brand-900' : 'text-gray-700 hover:bg-gray-100'}`
+
+// Number of held emails, refreshed every minute
+function QuarantineBadge() {
+  const auth = useAuth()
+  const { data } = useQuery({
+    queryKey: ['admin', 'quarantine', 'count'],
+    queryFn: () => adminApi.quarantineCount(auth.user?.access_token ?? ''),
+    refetchInterval: 60_000,
+  })
+  if (!data?.count) return null
+  return <span className="rounded-full bg-amber-500 px-2 text-xs font-semibold text-white">{data.count}</span>
+}
 
 // Admin links may wrap to 2 lines: the icon stays level with the first line
 const wrapLinkClass = ({ isActive }: { isActive: boolean }) =>

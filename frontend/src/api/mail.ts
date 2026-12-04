@@ -132,18 +132,25 @@ export function createMailApi(getToken: () => string, session: Session, accountI
     },
 
     // Send. If the email was a saved draft, that draft is removed after sending.
-    async send(input: SendInput, onStatus: (text: string) => void, oldDraftId?: string) {
+    // Send. If the email was a saved draft, that draft is removed after sending.
+    // Returns waitingForApproval = true when the server's virus/attachment check held it in quarantine.
+    async send(input: SendInput, onStatus: (text: string) => void, oldDraftId?: string): Promise<{ waitingForApproval: boolean }> {
       const uploaded = await uploadFiles(input.files, onStatus)
 
       onStatus('Sending…')
       const identityId = await getIdentityId(getToken(), session, input.fromEmail, input.fromName, accountId)
+      // Step 1: create the email (in Drafts)
+      const [[, created]] = await call([['Email/set', { accountId, create: { draft: draftEmail(input, [...input.existing, ...uploaded]) } }, 'c']])
+      const emailId = created.created?.draft?.id as string | undefined
+      if (!emailId) throw new Error('Could not prepare the email')
+
+      // Step 2: send it
       const calls: MethodCall[] = [
-        ['Email/set', { accountId, create: { draft: draftEmail(input, [...input.existing, ...uploaded]) } }, 'c'],
         [
           'EmailSubmission/set',
           {
             accountId,
-            create: { send: { emailId: '#draft', identityId } },
+            create: { send: { emailId, identityId } },
             onSuccessUpdateEmail: {
               '#send': { [`mailboxIds/${input.draftsId}`]: null, [`mailboxIds/${input.sentId}`]: true, 'keywords/$draft': null },
             },
@@ -155,7 +162,18 @@ export function createMailApi(getToken: () => string, session: Session, accountI
       if (input.originalId && input.originalKeyword) {
         calls.push(['Email/set', { accountId, update: { [input.originalId]: { [`keywords/${input.originalKeyword}`]: true } } }, 'o'])
       }
-      await call(calls)
+      try {
+        await call(calls)
+        return { waitingForApproval: false }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        // The server's check kept it in quarantine: it answers "250 … queued" but the email is not sent yet.
+        // Clean up the prepared copy and the old draft: the quarantine holds the email now.
+        const held = /forbiddenToSend/i.test(msg) && /\b250\b/.test(msg)
+        await call([['Email/set', { accountId, destroy: [emailId, ...(held && oldDraftId ? [oldDraftId] : [])] }, 'd']]).catch(() => {})
+        if (held) return { waitingForApproval: true }
+        throw e
+      }
     },
   }
 }

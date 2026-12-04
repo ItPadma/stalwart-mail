@@ -59,9 +59,9 @@ function Compose() {
               notify('Draft saved')
               navigate(back)
             }}
-            onSent={() => {
+            onSent={(waiting) => {
               refresh()
-              notify('Email sent ✓')
+              notify(waiting ? 'Sent for admin approval: it is delivered once an admin releases it.' : 'Email sent ✓')
               navigate(back)
             }}
           />

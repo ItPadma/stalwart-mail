@@ -23,6 +23,10 @@ export const cfg = {
   defaultSharedQuotaGB: Number(process.env.DEFAULT_SHARED_QUOTA_GB ?? 5),
   listsFile: process.env.LISTS_FILE ?? '/data/lists.json', // who may send to each team list
   mtaHookSecret: process.env.MTA_HOOK_SECRET ?? '', // Stalwart MTA Hook (group account senders); empty = off
+  clamavHost: process.env.CLAMAV_HOST ?? 'clamav',
+  clamavPort: Number(process.env.CLAMAV_PORT ?? 3310),
+  quarantineDir: process.env.QUARANTINE_DIR ?? '/data/quarantine',
+  quarantineDays: Number(process.env.QUARANTINE_DAYS ?? 30),
   timeZone: process.env.OFFICE_TIME_ZONE ?? 'Asia/Jakarta', // used in export file names
 }
 

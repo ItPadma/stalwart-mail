@@ -3,11 +3,16 @@ import { authenticate } from './auth.js'
 import { cfg } from './config.js'
 import { downloadExport } from './routes/export.js'
 import { canSend, mtaHook } from './routes/mtahook.js'
+import { heldTypes, quarantine, scanUpload } from './routes/quarantine.js'
+import { cleanup } from './quarantine.js'
 import { shared } from './routes/shared.js'
 import { staff } from './routes/staff.js'
 
 const app = express()
 app.disable('x-powered-by')
+// Stalwart sends whole emails to the scan hook (up to the email size limit), so that route gets a big limit.
+// It is registered first, before the small default parser below.
+app.post('/admin-api/mta-hook', express.json({ limit: '700mb' }), mtaHook)
 app.use(express.json({ limit: '100kb' }))
 
 // Health check (no login needed)
@@ -16,16 +21,18 @@ app.get('/admin-api/health', (_req, res) => res.json({ ok: true }))
 // Mailbox export download: protected by a one-time link instead of a login token (see routes/export.ts)
 app.get('/admin-api/export/:token', downloadExport)
 
-// Stalwart asks here who may send to a group account (protected by MTA_HOOK_SECRET, see routes/mtahook.ts)
-app.post('/admin-api/mta-hook', mtaHook)
+// (/admin-api/mta-hook above: Stalwart asks here about senders and scans; protected by MTA_HOOK_SECRET)
 
 // Everything else needs a valid admin login
 const api = express.Router()
 api.use(authenticate)
 api.get('/me', (_req, res) => res.json(res.locals.admin))
 api.post('/mail/can-send', canSend) // any signed-in staff member: only answers allowed / not allowed
+api.post('/mail/scan', express.raw({ type: '*/*', limit: '40mb' }), scanUpload) // attach in Compose: virus check first
+api.get('/mail/held-types', heldTypes)
 api.use('/staff', staff)
 api.use('/shared', shared)
+api.use('/quarantine', quarantine)
 app.use('/admin-api', api)
 
 // Errors: log the details, send a short message
@@ -33,5 +40,9 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   console.error(err)
   res.status(500).json({ error: err instanceof Error ? err.message : 'Unexpected error' })
 })
+
+// Quarantine: delete items older than 30 days, every hour
+setInterval(() => void cleanup(), 3600_000)
+void cleanup()
 
 app.listen(cfg.port, () => console.log(`admin-api listening on :${cfg.port}`))

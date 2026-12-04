@@ -231,3 +231,81 @@ export async function rawMessage(accountId: string, blobId: string) {
   if (!r.ok || !r.body) throw new Error(`Stalwart download: ${r.status} ${r.statusText}`)
   return r.body as unknown as AsyncIterable<Uint8Array>
 }
+
+// ---------- Quarantine helpers ----------
+
+// Stalwart's own list of dangerous attachment types (Settings › Spam Filter › Lists › File Extensions, "Bad").
+// One list for everything: change it there and quarantine follows within a minute.
+let badCache: { at: number; set: Set<string> } | null = null
+export async function badExtensions(): Promise<Set<string>> {
+  if (badCache && Date.now() - badCache.at < 60_000) return badCache.set
+  const res = await call([['x:SpamFileExtension/get', { ids: null }, 'g']])
+  const list = res[0][1].list as { extension?: string | string[]; isBad?: boolean }[]
+  const set = new Set<string>()
+  for (const x of list) if (x.isBad) for (const e of [x.extension].flat()) if (e) set.add(String(e).toLowerCase().replace(/^\./, ''))
+  badCache = { at: Date.now(), set }
+  return set
+}
+
+// Which account receives mail for this address? People and shared accounts (groups) by name@domain.
+export async function accountForAddress(address: string): Promise<string | null> {
+  const [local, domain] = address.toLowerCase().split('@')
+  if (domain !== cfg.mailDomain.toLowerCase()) return null
+  const users = await listAccounts()
+  const user = users.find((a) => a.name.toLowerCase() === local)
+  if (user) return user.id
+  const group = (await listGroups()).find((g) => g.name.toLowerCase() === local)
+  return group?.id ?? null
+}
+
+async function uploadRaw(accountId: string, raw: Buffer): Promise<string> {
+  const r = await fetch(`${cfg.stalwartUrl}/jmap/upload/${encodeURIComponent(accountId)}/`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${cfg.stalwartApiKey}`, 'Content-Type': 'message/rfc822' },
+    body: new Uint8Array(raw),
+  })
+  if (r.status === 401 || r.status === 403) throw new Error(NO_ACCESS)
+  if (!r.ok) throw new Error(`Stalwart upload: ${r.status} ${r.statusText}`)
+  return ((await r.json()) as { blobId: string }).blobId
+}
+
+async function mailboxByRole(accountId: string, role: string): Promise<string> {
+  const res = await mailCall([['Mailbox/get', { accountId, properties: ['role'] }, 'm']])
+  const box = (res[0][1].list as { id: string; role: string | null }[]).find((m) => m.role === role)
+  if (!box) throw new Error(`No ${role} folder in account ${accountId}`)
+  return box.id
+}
+
+// Release of an INCOMING email: put the original straight into the recipient's Inbox
+export async function importToInbox(accountId: string, raw: Buffer, receivedAt: string) {
+  const blobId = await uploadRaw(accountId, raw)
+  const inbox = await mailboxByRole(accountId, 'inbox')
+  await mailCall([['Email/import', { accountId, emails: { e1: { blobId, mailboxIds: { [inbox]: true }, keywords: {}, receivedAt } } }, 'i']])
+}
+
+// Release of an OUTGOING email: send it as the original sender, to the original recipients.
+// The raw message carries a release mark, so the scan hook lets it through this time.
+export async function submitAs(accountId: string, raw: Buffer, from: string, rcptTo: string[]) {
+  const blobId = await uploadRaw(accountId, raw)
+  const [drafts, sent] = await Promise.all([mailboxByRole(accountId, 'drafts'), mailboxByRole(accountId, 'sent')])
+  const using = [...MAIL, 'urn:ietf:params:jmap:submission']
+  const ids = await call([['Identity/get', { accountId }, 'i']], using)
+  const identities = ids[0][1].list as { id: string; email: string }[]
+  const identity = identities.find((i) => i.email.toLowerCase() === from.toLowerCase()) ?? identities[0]
+  if (!identity) throw new Error(`No sender identity for ${from}`)
+  await call(
+    [
+      ['Email/import', { accountId, emails: { e1: { blobId, mailboxIds: { [drafts]: true }, keywords: { $draft: true, $seen: true } } } }, 'i'],
+      [
+        'EmailSubmission/set',
+        {
+          accountId,
+          create: { s1: { emailId: '#e1', identityId: identity.id, envelope: { mailFrom: { email: from }, rcptTo: rcptTo.map((email) => ({ email })) } } },
+          onSuccessUpdateEmail: { '#s1': { [`mailboxIds/${drafts}`]: null, [`mailboxIds/${sent}`]: true, 'keywords/$draft': null } },
+        },
+        's',
+      ],
+    ],
+    using,
+  )
+}

@@ -1,4 +1,5 @@
-import { Check, Loader2, Paperclip, Save, Send, Trash2, X } from 'lucide-react'
+import { Check, Loader2, Paperclip, Save, Send, ShieldAlert, Trash2, X } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { LIMITS, OWN_DOMAIN } from '../config'
 import { useMailboxes, useRefreshMail } from '../hooks/useMail'
@@ -27,7 +28,7 @@ export default function ComposeForm({
   onCancel,
 }: {
   initial: ComposeInitial
-  onSent: () => void
+  onSent: (waitingForApproval: boolean) => void
   onSaved: () => void
   onCancel: (discarded: boolean) => void
 }) {
@@ -37,12 +38,27 @@ export default function ComposeForm({
   const online = useOnline()
   const confirm = useConfirm()
   const auth = useAuth()
+
+  // ---------- Virus scan on attach ----------
+  // Every new file is checked before it is accepted. Virus -> refused. Risky type (macro, exe…) or
+  // password-protected -> accepted, but the email will wait for admin approval (the server checks again anyway).
+  const [scanning, setScanning] = useState<string[]>([])
+  const [heldFiles, setHeldFiles] = useState<Map<File, string>>(new Map())
+  const { data: heldTypes } = useQuery({
+    queryKey: ['heldTypes'],
+    queryFn: () => adminApi.heldTypes(auth.user?.access_token ?? ''),
+    staleTime: 600_000,
+  })
   const [to, setTo] = useState(initial.to ?? '')
   const [cc, setCc] = useState(initial.cc ?? '')
   const [subject, setSubject] = useState(initial.subject ?? '')
   const [body, setBody] = useState(initial.body ?? '')
   const [files, setFiles] = useState<File[]>([])
   const [existing, setExisting] = useState<Attachment[]>(initial.existing ?? [])
+  // Attachments that will make this email wait for admin approval (yellow chips)
+  const ext = (name: string) => (name.includes('.') ? name.split('.').pop()!.toLowerCase() : '')
+  const riskyExisting = existing.filter((a) => heldTypes?.extensions.includes(ext(a.name ?? '')))
+  const heldList = [...files.filter((f) => heldFiles.has(f)).map((f) => f.name), ...riskyExisting.map((a) => a.name ?? 'attachment')]
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -130,21 +146,41 @@ export default function ComposeForm({
   const total = files.reduce((s, f) => s + f.size, 0) + existing.reduce((s, f) => s + f.size, 0)
   const count = files.length + existing.length
 
-  function addFiles(list: FileList | null) {
+  async function addFiles(list: FileList | null) {
     if (!list) return
-    const next = [...files]
+    const accepted: File[] = []
     const tooMany: string[] = []
     const tooBig: string[] = []
+    const already = files.length + existing.length + scanning.length
     for (const f of Array.from(list)) {
       if (f.size > maxFile) tooBig.push(`${f.name} (${mb(f.size)} MB)`)
-      else if (next.length + existing.length >= LIMITS.maxFiles) tooMany.push(f.name)
-      else next.push(f)
+      else if (already + accepted.length >= LIMITS.maxFiles) tooMany.push(f.name)
+      else accepted.push(f)
     }
     const msgs: string[] = []
     if (tooMany.length) msgs.push(`${tooMany.length} file(s) not attached, max ${LIMITS.maxFiles} files per email: ${tooMany.join(', ')}`)
     if (tooBig.length) msgs.push(`${tooBig.length} file(s) not attached, over ${Math.floor(maxFile / MB)} MB: ${tooBig.join(', ')}`)
     setError(msgs.join('. '))
-    setFiles(next)
+
+    for (const f of accepted) {
+      setScanning((s) => [...s, f.name])
+      try {
+        const r = await adminApi.scanFile(auth.user?.access_token ?? '', f)
+        if (r.result === 'virus') {
+          setError((e) => [e, r.message ?? `${f.name} contains a virus and was removed.`].filter(Boolean).join(' '))
+          continue
+        }
+        if (r.result === 'held') setHeldFiles((m) => new Map(m).set(f, r.message ?? 'Needs admin approval'))
+        setFiles((prev) => [...prev, f])
+      } catch (e) {
+        setError((old) => [old, `${f.name} was not attached: ${e instanceof Error ? e.message : String(e)}`].filter(Boolean).join(' '))
+      } finally {
+        setScanning((s) => {
+          const i = s.indexOf(f.name)
+          return i < 0 ? s : [...s.slice(0, i), ...s.slice(i + 1)]
+        })
+      }
+    }
   }
 
   async function send() {
@@ -163,6 +199,15 @@ export default function ComposeForm({
       if (blocked.length) return setError(blocked.map((b) => b.reason).join(' '))
     } catch {
       /* check unavailable: send anyway, the server still enforces the rule */
+    }
+
+    if (heldList.length) {
+      const ok = await confirm({
+        title: 'Needs admin approval',
+        message: `This email will wait for an admin to approve it before it is sent, because it contains: ${heldList.join(', ')}. Send it for approval?`,
+        confirmText: 'Send for approval',
+      })
+      if (!ok) return
     }
 
     const external = all.filter((a) => !a.toLowerCase().endsWith('@' + OWN_DOMAIN))
@@ -184,7 +229,7 @@ export default function ComposeForm({
     try {
       while (saving.current) await saving.current
       const snap = latest.current
-      await api.send(
+      const result = await api.send(
         {
           fromEmail: me.email,
           fromName: me.name,
@@ -204,7 +249,7 @@ export default function ComposeForm({
         setStatus,
         draftId.current,
       )
-      onSent()
+      onSent(result.waitingForApproval || heldList.length > 0)
     } catch (e) {
       finished.current = false
       setError(e instanceof Error ? e.message : String(e))
@@ -291,11 +336,15 @@ export default function ComposeForm({
         onChange={(e) => setBody(e.target.value)}
       />
 
-      {count > 0 && (
+      {(count > 0 || scanning.length > 0) && (
         <ul className="mb-3 flex flex-wrap gap-2">
           {existing.map((f, i) => (
-            <li key={`e${i}`} className="flex max-w-full items-center gap-2 rounded-xl bg-gray-100 px-3 py-1.5">
-              <Paperclip size={14} className="shrink-0 text-gray-500" />
+            <li
+              key={`e${i}`}
+              className={`flex max-w-full items-center gap-2 rounded-xl px-3 py-1.5 ${riskyExisting.includes(f) ? 'bg-amber-50 text-amber-900 ring-1 ring-amber-200' : 'bg-gray-100'}`}
+              title={riskyExisting.includes(f) ? 'This file type needs admin approval' : undefined}
+            >
+              {riskyExisting.includes(f) ? <ShieldAlert size={14} className="shrink-0" /> : <Paperclip size={14} className="shrink-0 text-gray-500" />}
               <span className="truncate">{f.name || 'attachment'}</span>
               <span className="shrink-0 text-gray-500">({mb(f.size)} MB)</span>
               <button className="text-gray-500 hover:text-red-600" aria-label="Remove" onClick={() => setExisting(existing.filter((_, j) => j !== i))}>
@@ -304,8 +353,12 @@ export default function ComposeForm({
             </li>
           ))}
           {files.map((f, i) => (
-            <li key={`f${i}`} className="flex max-w-full items-center gap-2 rounded-xl bg-gray-50 px-3 py-1.5">
-              <Paperclip size={14} className="shrink-0 text-gray-500" />
+            <li
+              key={`f${i}`}
+              className={`flex max-w-full items-center gap-2 rounded-xl px-3 py-1.5 ${heldFiles.has(f) ? 'bg-amber-50 text-amber-900 ring-1 ring-amber-200' : 'bg-gray-50'}`}
+              title={heldFiles.get(f)}
+            >
+              {heldFiles.has(f) ? <ShieldAlert size={14} className="shrink-0" /> : <Paperclip size={14} className="shrink-0 text-gray-500" />}
               <span className="truncate">{f.name}</span>
               <span className="shrink-0 text-gray-500">({mb(f.size)} MB)</span>
               <button className="text-gray-500 hover:text-red-600" aria-label="Remove" onClick={() => setFiles(files.filter((_, j) => j !== i))}>
@@ -313,7 +366,20 @@ export default function ComposeForm({
               </button>
             </li>
           ))}
+          {scanning.map((name, i) => (
+            <li key={`s${i}`} className="flex max-w-full animate-fade-in items-center gap-2 rounded-xl bg-brand-50 px-3 py-1.5 text-brand-900">
+              <Loader2 size={14} className="shrink-0 animate-spin" />
+              <span className="truncate">{name}</span>
+              <span className="shrink-0 text-xs">checking for viruses…</span>
+            </li>
+          ))}
         </ul>
+      )}
+      {heldList.length > 0 && (
+        <p className="mb-2 flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+          <ShieldAlert size={16} className="mt-0.5 shrink-0" />
+          <span>Files marked in yellow need admin approval. This email is delivered after an admin releases it.</span>
+        </p>
       )}
 
       {!online && <p className="mb-2 text-gray-600">You're offline. Your text is kept; Send works again when you're back online.</p>}
@@ -326,8 +392,8 @@ export default function ComposeForm({
 
       <div className="flex flex-wrap items-center gap-2 pb-2">
         <button
-          disabled={busy || !online}
-          title={online ? undefined : 'You are offline'}
+          disabled={busy || !online || scanning.length > 0}
+          title={!online ? 'You are offline' : scanning.length ? 'Waiting for the virus check' : undefined}
           className="flex items-center gap-2 rounded-full bg-brand-800 px-5 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-50"
           onClick={send}
         >

@@ -1,4 +1,13 @@
 services:
+  clamav:
+    image: clamav/clamav:1.5
+    restart: unless-stopped
+    environment:
+      FRESHCLAM_CHECKS: "6"          # update the virus list 6× a day
+    volumes:
+      - clamav-db:/var/lib/clamav
+      - ./clamav/clamd.conf:/etc/clamav/clamd.conf:ro
+
   postgres:
     image: postgres:18
     restart: unless-stopped
@@ -70,7 +79,7 @@ services:
     volumes:
       - admin-audit:/data
       - ./nginx/certs/ca.crt:/certs/ca.crt:ro          # ← new: trust our test CA
-    depends_on: [keycloak, stalwart]
+    depends_on: [keycloak, stalwart, clamav]
 
   nginx:
     image: nginx:1.29-alpine
@@ -95,3 +104,4 @@ volumes:
   stalwart-etc:
   stalwart-data:
   admin-audit:
+  clamav-db:

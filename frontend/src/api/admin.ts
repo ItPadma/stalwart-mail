@@ -15,6 +15,23 @@ export type StaffMember = {
 export type NewStaff = { firstName: string; lastName: string; username?: string; quotaGB: number }
 export type CreatedStaff = { username: string; email: string; temporaryPassword: string }
 
+export type QuarantineReason = { type: 'virus' | 'fileType' | 'encrypted' | 'unscannable'; detail: string }
+export type Held = {
+  id: string
+  at: string
+  direction: 'incoming' | 'outgoing'
+  from: string
+  mailFrom: string
+  to: string[]
+  sender?: string
+  subject: string
+  size: number
+  attachments: string[]
+  reasons: QuarantineReason[]
+  releasable: boolean
+}
+export type ScanResult = { result: 'clean' | 'held' | 'virus'; message?: string }
+
 export type Member = { id: string; username: string; email: string; name: string }
 export type SharedMailbox = {
   name: string
@@ -46,6 +63,29 @@ export const adminApi = {
   // Before Send: recipients (group accounts) this person isn't allowed to send to
   canSend: (token: string, recipients: string[]) =>
     request<{ blocked: { address: string; reason: string }[] }>(token, '/mail/can-send', { method: 'POST', body: JSON.stringify({ recipients }) }),
+  // Attach in Compose: scan the file before it is accepted
+  scanFile: async (token: string, file: File): Promise<ScanResult> => {
+    let r: Response
+    try {
+      r = await fetch('/admin-api/mail/scan', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) },
+        body: file,
+      })
+    } catch {
+      throw new Error("Can't reach the virus scanner. Check your connection and try again.")
+    }
+    const body = await r.json().catch(() => ({}))
+    if (!r.ok) throw new Error(body.error ?? `Virus scanner: ${r.status} ${r.statusText}`)
+    return body as ScanResult
+  },
+  heldTypes: (token: string) => request<{ extensions: string[] }>(token, '/mail/held-types'),
+  listQuarantine: (token: string) => request<Held[]>(token, '/quarantine'),
+  quarantineCount: (token: string) => request<{ count: number }>(token, '/quarantine/count'),
+  previewHeld: (token: string, id: string) => request<{ text: string }>(token, `/quarantine/${id}/preview`),
+  releaseHeld: (token: string, id: string) =>
+    request<{ ok: true }>(token, `/quarantine/${id}/release`, { method: 'POST', body: JSON.stringify({ understood: true }) }),
+  deleteHeld: (token: string, id: string) => request<{ ok: true }>(token, `/quarantine/${id}`, { method: 'DELETE' }),
   listStaff: (token: string, search = '') => request<StaffMember[]>(token, `/staff${search ? `?search=${encodeURIComponent(search)}` : ''}`),
   createStaff: (token: string, input: NewStaff) => request<CreatedStaff>(token, '/staff', { method: 'POST', body: JSON.stringify(input) }),
   resetPassword: (token: string, id: string) => request<CreatedStaff>(token, `/staff/${id}/reset-password`, { method: 'POST' }),
