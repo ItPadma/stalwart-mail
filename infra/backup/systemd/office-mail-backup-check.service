@@ -1,0 +1,9 @@
+# Office mail: check the backup locations' folders right after the settings are saved in Admin > Backups.
+# Started by office-mail-backup-check.path. __USER__ and __RUNNER__ are filled in at install time.
+[Unit]
+Description=Office mail backup: check location folders
+
+[Service]
+Type=oneshot
+User=__USER__
+ExecStart=/usr/bin/python3 __RUNNER__ --check

@@ -71,10 +71,12 @@ export type BackupSettings = {
   composeProject?: string
 }
 // Admins get only the schedule; super admins get everything
+export type LocationCheck = { path: string; ok: boolean; error?: string }
 export type BackupInfo = {
   settings: (Partial<BackupSettings> & Pick<BackupSettings, 'schedule'>) | null
   status: { running?: BackupRun | null; history: BackupRun[] }
   runRequested: boolean
+  checks?: { checkedAt: string; locations: Record<string, LocationCheck> } | null
 }
 export type AuditEntry = { time: string; actor: string; action: string; target: string; result: 'ok' | 'failed'; detail?: string }
 export type AuditQuery = { area: string; result: string; q: string; from: string; to: string }
@@ -136,7 +138,7 @@ export const adminApi = {
   deleteHeld: (token: string, id: string) => request<{ ok: true }>(token, `/quarantine/${id}`, { method: 'DELETE' }),
   backupInfo: (token: string) => request<BackupInfo>(token, '/backups'),
   saveBackupSettings: (token: string, settings: BackupSettings) =>
-    request<{ ok: true }>(token, '/backups/settings', { method: 'PUT', body: JSON.stringify({ settings, understood: true }) }),
+    request<{ ok: true; savedAt: string }>(token, '/backups/settings', { method: 'PUT', body: JSON.stringify({ settings, understood: true }) }),
   saveBackupNotify: (token: string, notify: BackupSettings['notify']) =>
     request<{ ok: true }>(token, '/backups/notify', { method: 'PUT', body: JSON.stringify(notify) }),
   runBackup: (token: string, kind: 'quick' | 'full') =>

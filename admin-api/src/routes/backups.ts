@@ -53,7 +53,14 @@ const Location = z.object({
   path: z.string().trim().regex(/^\/[A-Za-z0-9._\-/]+$/, 'Folder must be a full path on the server without spaces, e.g. /mnt/backup-disk/restic-repo'),
   enabled: z.boolean(),
   use: z.object({ quick: z.boolean(), nightly: z.boolean(), manual: z.boolean() }),
-  keep: Keep.refine((k) => k.interval >= 1 && k.daily >= 1 && k.weekly >= 1 && k.monthly >= 1, 'Saved backups limit: at least 1 for each row (yearly can be 0)'),
+  keep: Keep,
+}).superRefine((l, ctx) => {
+  const k = l.keep
+  // Default backup: at least 1 in every row (yearly can be 0). Other locations: any row can be 0, but not all of them.
+  if (l.isDefault && !(k.interval >= 1 && k.daily >= 1 && k.weekly >= 1 && k.monthly >= 1))
+    ctx.addIssue({ code: 'custom', path: ['keep'], message: 'Default backup: saved backups limit must be at least 1 for each row (yearly can be 0)' })
+  if (!l.isDefault && k.interval + k.daily + k.weekly + k.monthly + k.yearly < 1)
+    ctx.addIssue({ code: 'custom', path: ['keep'], message: 'Saved backups limit: keep at least 1 backup in one of the rows' })
 })
 const Notify = z.object({ report: z.boolean(), alert: z.boolean() })
 export const Settings = z
@@ -176,11 +183,17 @@ const forAdmin = (r: BackupRun): BackupRun => ({
 backups.get('/', requireRole(...VIEW), async (_req, res) => {
   const admin = res.locals.admin as Admin
   const isSuper = admin.roles.includes(ROLES.superAdmin)
-  const [settings, status, pending] = await Promise.all([readSettings(), readStatus(), readJson<unknown>('run-now.json', null)])
+  const [settings, status, pending, checks] = await Promise.all([
+    readSettings(),
+    readStatus(),
+    readJson<unknown>('run-now.json', null),
+    readJson<unknown>('location-check.json', null), // written by the runner: can each folder be used?
+  ])
   res.json({
     settings: isSuper ? settings : settings ? { schedule: settings.schedule } : null,
     status: isSuper ? status : { running: status.running ? forAdmin(status.running) : null, history: status.history.map(forAdmin) },
     runRequested: !!pending,
+    checks: isSuper ? checks : null,
   })
 })
 
@@ -194,9 +207,10 @@ backups.put('/settings', requireRole(ROLES.superAdmin), async (req, res) => {
   const oldDefault = before?.locations.find((l) => l.isDefault)
   if (oldDefault && !parsed.data.locations.some((l) => l.id === oldDefault.id && l.isDefault))
     return res.status(400).json({ error: 'The Default backup cannot be deleted or replaced' })
+  const savedAt = new Date().toISOString() // the page waits for a folder check newer than this
   await writeJson('settings.json', parsed.data)
   for (const [action, target, detail] of describeChanges(before, parsed.data)) await audit(admin, action, target, 'ok', detail)
-  res.json({ ok: true })
+  res.json({ ok: true, savedAt })
 })
 
 // Notification switches: harmless, no checkbox needed

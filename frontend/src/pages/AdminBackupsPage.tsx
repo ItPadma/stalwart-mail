@@ -1,8 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, CheckCircle2, DatabaseBackup, HardDrive, Loader2, Pencil, Play, Plus, Save, Trash2, XCircle } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useAuth } from 'react-oidc-context'
-import { adminApi, type BackupKeep, type BackupLocation, type BackupRun, type BackupSettings } from '../api/admin'
+import { adminApi, type BackupKeep, type BackupLocation, type BackupRun, type BackupSettings, type LocationCheck } from '../api/admin'
 import AppLayout from '../components/AppLayout'
 import Dialog from '../components/Dialog'
 import Switch from '../components/Switch'
@@ -25,7 +26,9 @@ const USE: { key: UseKey; label: (h: number) => string }[] = [
   { key: 'nightly', label: () => 'Nightly' },
   { key: 'manual', label: () => 'Manual' },
 ]
+// Only the default backup needs at least 1 per row; other locations can use 0 (but not 0 everywhere)
 const KEEP_MIN: BackupKeep = { interval: 1, daily: 1, weekly: 1, monthly: 1, yearly: 0 }
+const keepMin = (isDefault: boolean | undefined, key: keyof BackupKeep) => (isDefault ? KEEP_MIN[key] : 0)
 const KEEP_ROWS: { key: keyof BackupKeep; label: (h: number) => string; unit: string }[] = [
   { key: 'interval', label: (h) => `Periodic backups (${h} hours)`, unit: 'latest' },
   { key: 'daily', label: () => 'Daily backups', unit: 'days' },
@@ -73,6 +76,7 @@ export default function AdminBackupsPage() {
   const [busy, setBusy] = useState(false)
   const [review, setReview] = useState<{ title: string; changes: string[]; check: string; confirmText: string; run: () => Promise<unknown> } | null>(null)
   const [editing, setEditing] = useState<BackupLocation | 'new' | null>(null)
+  const [checking, setChecking] = useState<string | null>(null) // name of the location whose folder is being checked
 
   const settings = data?.settings ?? null
   const full = isSuper && settings?.locations ? (settings as BackupSettings) : null
@@ -96,6 +100,48 @@ export default function AdminBackupsPage() {
     }
   }
   const saveSettings = (next: BackupSettings, message: string) => act(() => adminApi.saveBackupSettings(getToken(), next), message)
+
+  // Add / change folder / switch on. A location is only switched on AFTER the server confirmed its folder:
+  //   1. save it switched off  2. wait (up to 30 s) for the folder check  3. OK → switch it on.
+  // Wrong folder or no answer → it stays off. The default backup can't be off: it keeps its old settings instead.
+  async function saveAndCheck(next: BackupSettings, loc: BackupLocation, message: string, previous: BackupSettings) {
+    setBusy(true)
+    const put = (x: BackupSettings) => adminApi.saveBackupSettings(getToken(), x)
+    const withLoc = (on: boolean) => ({ ...next, locations: next.locations.map((x) => (x.id === loc.id ? { ...x, enabled: on } : x)) })
+    const wantOn = loc.enabled
+    try {
+      const { savedAt } = await put(loc.isDefault ? next : withLoc(false))
+      setChecking(loc.name)
+      let result: LocationCheck | undefined
+      const deadline = Date.now() + 30_000
+      while (!result && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 1500))
+        const c = (await adminApi.backupInfo(getToken())).checks
+        if (c && Date.parse(c.checkedAt) >= Date.parse(savedAt) && c.locations[loc.id]?.path === loc.path) result = c.locations[loc.id]
+      }
+      const problem = !result ? "the server didn't answer the folder check in time" : result.ok ? '' : result.error
+      if (loc.isDefault) {
+        if (!problem) notify(`${message}. Folder checked: OK.`)
+        else {
+          await put(previous) // never leave the default backup on a folder that isn't confirmed
+          fail(`Not saved: ${problem}. The default backup keeps its old settings.`)
+        }
+      } else if (problem) {
+        fail(`${loc.name} is saved but switched off: ${problem}. Fix the folder or edit the location, then switch it on.`)
+      } else if (wantOn) {
+        await put(withLoc(true))
+        notify(`${message}. Folder checked: OK.`)
+      } else notify(`${message} (switched off). Folder checked: OK.`)
+      return !problem
+    } catch (e) {
+      fail(e)
+      return false
+    } finally {
+      await qc.invalidateQueries({ queryKey: ['admin', 'backups'] })
+      setChecking(null)
+      setBusy(false)
+    }
+  }
 
   async function backUpNow() {
     const ok = await confirm({ title: 'Back up now?', message: 'Mail keeps working while the backup runs.', confirmText: 'Back up now' })
@@ -206,6 +252,7 @@ export default function AdminBackupsPage() {
                             {!l.enabled && <span className="text-sm font-normal text-gray-500">(off)</span>}
                           </div>
                           <div className="truncate font-mono text-xs text-gray-500">{l.path}</div>
+                          <FolderStatus check={data?.checks?.locations[l.id]} path={l.path} />
                           <div className="mt-1 flex flex-wrap gap-1.5">
                             {USE.filter((u) => l.use[u.key]).map((u) => (
                               <span key={u.key} className="rounded-full bg-brand-50 px-2 py-0.5 text-xs text-brand-900">
@@ -229,7 +276,10 @@ export default function AdminBackupsPage() {
                               ],
                               check: 'I understand the consequences.',
                               confirmText: on ? 'Switch on' : 'Switch off',
-                              run: () => saveSettings({ ...full, locations: full.locations.map((x) => (x.id === l.id ? { ...x, enabled: on } : x)) }, `${l.name} switched ${on ? 'on' : 'off'}`),
+                              run: () => {
+                                const next = { ...full, locations: full.locations.map((x) => (x.id === l.id ? { ...x, enabled: on } : x)) }
+                                return on ? saveAndCheck(next, { ...l, enabled: true }, `${l.name} switched on`, full) : saveSettings(next, `${l.name} switched off`)
+                              },
                             })
                           }
                         />}
@@ -296,6 +346,19 @@ export default function AdminBackupsPage() {
       </article>
 
       <ReviewDialog review={review} busy={busy} onClose={() => setReview(null)} />
+      {checking &&
+        createPortal(
+          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/30 p-4" role="alert" aria-busy="true">
+            <div className="flex max-w-sm items-center gap-4 rounded-2xl bg-white p-6 shadow-xl">
+              <Loader2 size={28} className="shrink-0 animate-spin text-brand-800" />
+              <div>
+                <div className="font-semibold">Checking the folder…</div>
+                <div className="text-sm text-gray-600">Making sure {checking} can be written to on the server. This takes a few seconds.</div>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
       {full && (
         <LocationDialog
           location={editing}
@@ -310,12 +373,35 @@ export default function AdminBackupsPage() {
               changes,
               check: 'I understand the consequences.',
               confirmText: exists ? 'Save location' : 'Add location',
-              run: () => saveSettings(next, exists ? `${loc.name} saved` : `${loc.name} added`),
+              // A new location or a new folder gets checked right away; other edits just save
+              run: () =>
+                !exists || full.locations.find((x) => x.id === loc.id)?.path !== loc.path
+                  ? saveAndCheck(next, loc, exists ? `${loc.name} saved` : `${loc.name} added`, full)
+                  : saveSettings(next, `${loc.name} saved`),
             })
           }}
         />
       )}
     </AppLayout>
+  )
+}
+
+// Can the server use this location's folder? (checked by the runner on the server)
+function FolderStatus({ check, path }: { check?: LocationCheck; path: string }) {
+  if (!check || check.path !== path)
+    return (
+      <div className="mt-1 inline-flex items-center gap-1 text-xs text-gray-500">
+        <Loader2 size={12} className="animate-spin" /> Checking folder…
+      </div>
+    )
+  return check.ok ? (
+    <div className="mt-1 inline-flex items-center gap-1 text-xs text-green-700">
+      <CheckCircle2 size={12} /> Folder OK
+    </div>
+  ) : (
+    <div className="mt-1 flex items-start gap-1 text-xs text-red-700">
+      <AlertTriangle size={12} className="mt-0.5 shrink-0" /> {check.error}
+    </div>
   )
 }
 
@@ -427,14 +513,16 @@ function LocationDialog({
           ? 'Another location already uses this folder.'
           : form && !Object.values(form.use).some(Boolean)
             ? 'Tick at least one type of backup.'
-            : form && KEEP_ROWS.some((r) => form.keep[r.key] < KEEP_MIN[r.key])
+            : form && KEEP_ROWS.some((r) => form.keep[r.key] < keepMin(form.isDefault, r.key))
               ? 'Saved backups limit: at least 1 for each row (yearly can be 0).'
-              : ''
+              : form && KEEP_ROWS.every((r) => form.keep[r.key] === 0)
+                ? 'Saved backups limit: keep at least 1 backup in one of the rows.'
+                : ''
 
   function changes(f: BackupLocation): string[] {
     const out: string[] = []
     if (!before) {
-      out.push(`New backup set in ${f.path}. The folder must exist on the server (for example the second disk, mounted); the first backup there copies everything and takes longer.`)
+      out.push(`New backup set in ${f.path}. The folder must exist on the server (for example the second disk, mounted); it is checked right after saving, and the location is only switched on once the folder is confirmed. The first backup there copies everything and takes longer.`)
       return out
     }
     if (before.path !== f.path) out.push(`Folder changes to ${f.path}: a NEW backup set starts there. Backups in ${before.path} are not moved or deleted; restoring them needs the old folder.`)
@@ -488,7 +576,9 @@ function LocationDialog({
           </div>
           <div>
             <span className="block text-sm text-gray-600">Saved backups limit</span>
-            <span className="mb-2 block text-xs text-amber-700">At least 1 for each row; yearly can be 0.</span>
+            <span className="mb-2 block text-xs text-amber-700">
+              {form.isDefault ? 'Default backup: at least 1 for each row; yearly can be 0.' : '0 = none of that kind. At least one row must keep 1 or more.'}
+            </span>
             <div className="space-y-2">
               {KEEP_ROWS.map((r) => (
                 <div key={r.key} className="flex items-center gap-3">
@@ -496,10 +586,10 @@ function LocationDialog({
                   <span className="text-xs text-gray-500">keep up to</span>
                   <input
                     type="number"
-                    min={KEEP_MIN[r.key]}
+                    min={keepMin(form.isDefault, r.key)}
                     className="w-20 rounded-xl bg-gray-50 px-3 py-2 text-right outline-none ring-1 ring-gray-200 focus:bg-white focus:ring-2 focus:ring-brand-200"
                     value={form.keep[r.key]}
-                    onChange={(e) => setForm({ ...form, keep: { ...form.keep, [r.key]: Math.max(KEEP_MIN[r.key], Number(e.target.value) || 0) } })}
+                    onChange={(e) => setForm({ ...form, keep: { ...form.keep, [r.key]: Math.max(keepMin(form.isDefault, r.key), Number(e.target.value) || 0) } })}
                   />
                 </div>
               ))}

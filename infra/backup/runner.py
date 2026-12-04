@@ -31,6 +31,8 @@ SETTINGS = BASE / "settings.json"
 STATUS = BASE / "status.json"
 RUN_NOW = BASE / "run-now.json"
 LOGS = BASE / "logs"
+CHECK = BASE / "location-check.json"           # folder check per location (shown on the admin page)
+CLEANUP = BASE / "cleanup.json"                 # when each location last applied its Saved backups limit
 
 DEFAULT_KEEP = {"interval": 6, "daily": 7, "weekly": 4, "monthly": 12, "yearly": 0}
 DEFAULTS = {
@@ -197,7 +199,16 @@ def to_location(loc, reason, kind, staging, env, log):
         out = run(["restic", "-r", repo, "backup", str(staging), "--tag", reason, "--tag", kind, "--json", "--quiet"], log, env=env)
         summary = next((json.loads(l) for l in out.splitlines() if '"summary"' in l), {})
         res.update(snapshot=summary.get("snapshot_id", "")[:8], bytesAdded=summary.get("data_added", 0))
-        if reason == "nightly" or kind == "full":
+        # Apply the Saved backups limit: after nightly/full backups, or, for a location that
+        # never receives nightly backups, at most once a day (so it doesn't grow forever).
+        try:
+            cleaned = json.loads(CLEANUP.read_text()) if CLEANUP.exists() else {}
+        except Exception:
+            cleaned = {}
+        last = cleaned.get(loc["id"])
+        daily_due = not loc["use"].get("nightly") and (
+            not last or dt.datetime.now() - dt.datetime.fromisoformat(last) > dt.timedelta(hours=20))
+        if reason == "nightly" or kind == "full" or daily_due:
             k = loc["keep"]
             args = ["restic", "-r", repo, "forget", "--prune"]
             for flag, key in (("--keep-last", "interval"), ("--keep-daily", "daily"), ("--keep-weekly", "weekly"),
@@ -205,6 +216,8 @@ def to_location(loc, reason, kind, staging, env, log):
                 if k.get(key):
                     args += [flag, str(k[key])]
             run(args, log, env=env)
+            cleaned[loc["id"]] = dt.datetime.now().isoformat(timespec="seconds")
+            CLEANUP.write_text(json.dumps(cleaned, indent=2))
             try:
                 res["repoSize"] = json.loads(run(["restic", "-r", repo, "stats", "--mode", "raw-data", "--json"], log, env=env)).get("total_size", 0)
                 res["snapshotCount"] = len(json.loads(run(["restic", "-r", repo, "snapshots", "--json"], log, env=env)))
@@ -217,8 +230,44 @@ def to_location(loc, reason, kind, staging, env, log):
     return res
 
 
+def check_locations(s):
+    """Can each location's folder be used? Quick (no restic): the folder (or the folder it will be
+    created in) must exist and be writable. Runs on every start and right after settings are saved."""
+    out = {}
+    for loc in s["locations"]:
+        repo = Path(os.path.expanduser(loc["path"]))
+        r = {"path": loc["path"], "ok": False}
+        try:
+            target = repo if repo.exists() else repo.parent
+            if not target.is_dir():
+                raise FileNotFoundError
+            probe = target / f".write-test-{uuid.uuid4().hex[:8]}"
+            probe.write_text("ok")
+            probe.unlink()
+            r["ok"] = True
+        except FileNotFoundError:
+            r["error"] = "Folder not found (wrong path, or the disk is not mounted)"
+        except PermissionError:
+            r["error"] = "Can't write to this folder (permissions)"
+        except OSError as e:
+            r["error"] = f"Can't use this folder: {e.strerror or e}"
+        out[loc["id"]] = r
+    data = {"checkedAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds"), "locations": out}
+    tmp = BASE / f".check-{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(data, indent=2))
+    os.chmod(tmp, 0o664)
+    tmp.replace(CHECK)
+
+
 def main():
     BASE.mkdir(exist_ok=True)
+    s = settings()
+    try:
+        check_locations(s)
+    except Exception as e:
+        print(f"folder check failed: {e}", file=sys.stderr)
+    if "--check" in sys.argv:   # started by office-mail-backup-check.path right after settings were saved
+        return
     lock = open(BASE / ".lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

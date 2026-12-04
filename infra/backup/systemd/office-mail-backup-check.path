@@ -1,0 +1,11 @@
+# Office mail: when Admin > Backups saves the settings, check the location folders straight away
+# (the admin page waits a few seconds for the result). __SETTINGS__ is filled in at install time.
+[Unit]
+Description=Office mail backup: watch the backup settings
+
+[Path]
+PathChanged=__SETTINGS__
+Unit=office-mail-backup-check.service
+
+[Install]
+WantedBy=multi-user.target
