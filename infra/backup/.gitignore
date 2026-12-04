@@ -1,0 +1,7 @@
+# Written by the server and the admin page, not part of the code
+status.json
+settings.json
+run-now.json
+*.tmp
+.lock
+logs/

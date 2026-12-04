@@ -1,0 +1,13 @@
+# Office mail: one check of the backup schedule (installed into /etc/systemd/system by the setup steps).
+# __USER__ and __RUNNER__ are filled in at install time.
+[Unit]
+Description=Office mail backup (checks the schedule, runs a backup when due)
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+User=__USER__
+ExecStart=/usr/bin/python3 __RUNNER__
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,706 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, CheckCircle2, DatabaseBackup, HardDrive, Loader2, Pencil, Play, Plus, Save, Trash2, XCircle } from 'lucide-react'
+import { useRef, useState, type ReactNode } from 'react'
+import { useAuth } from 'react-oidc-context'
+import { adminApi, type BackupKeep, type BackupLocation, type BackupRun, type BackupSettings } from '../api/admin'
+import AppLayout from '../components/AppLayout'
+import Dialog from '../components/Dialog'
+import Switch from '../components/Switch'
+import { useConfirm } from '../hooks/useConfirm'
+import { useNotice } from '../hooks/useNotice'
+import { useRoles } from '../hooks/useRoles'
+
+// Admin › Backups. The backups run on the server (systemd timer + infra/backup/runner.py); this page
+// shows their status and edits their settings. Every settings change shows its consequences and needs
+// "I understand the consequences". Admins see status and history only; super admins see everything.
+type UseKey = keyof BackupLocation['use']
+const INTERVALS = [1, 2, 3, 4, 6, 8, 12, 24]
+// Night only, in night order: 19:00, 19:30 … 23:30, 00:00 … 04:30 (24-hour)
+const TIMES = Array.from({ length: 20 }, (_, i) => {
+  const hour = (19 + Math.floor(i / 2)) % 24
+  return `${String(hour).padStart(2, '0')}:${i % 2 ? '30' : '00'}`
+})
+const USE: { key: UseKey; label: (h: number) => string }[] = [
+  { key: 'quick', label: (h) => `Periodic backup (${h} hours)` },
+  { key: 'nightly', label: () => 'Nightly' },
+  { key: 'manual', label: () => 'Manual' },
+]
+const KEEP_MIN: BackupKeep = { interval: 1, daily: 1, weekly: 1, monthly: 1, yearly: 0 }
+const KEEP_ROWS: { key: keyof BackupKeep; label: (h: number) => string; unit: string }[] = [
+  { key: 'interval', label: (h) => `Periodic backups (${h} hours)`, unit: 'latest' },
+  { key: 'daily', label: () => 'Daily backups', unit: 'days' },
+  { key: 'weekly', label: () => 'Weekly backups', unit: 'weeks' },
+  { key: 'monthly', label: () => 'Monthly backups', unit: 'months' },
+  { key: 'yearly', label: () => 'Yearly backups', unit: 'years' },
+]
+const when = (iso?: string) => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '-')
+const size = (b?: number) => (b === undefined ? '-' : b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)} GB` : `${(b / 1024 ** 2).toFixed(1)} MB`)
+const duration = (r: BackupRun) => {
+  if (!r.endedAt) return '-'
+  const s = Math.round((new Date(r.endedAt).getTime() - new Date(r.startedAt).getTime()) / 1000)
+  return s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`
+}
+// Each run remembers its interval, so old rows keep their label after the schedule changes
+const typeLabel = (r: BackupRun) =>
+  r.reason === 'manual' ? (r.kind === 'full' ? 'Manual (full)' : 'Manual') : r.reason === 'nightly' ? 'Nightly' : `Periodic (every ${r.intervalHours ?? 4} h)` // runs from before the interval was remembered all used the default 4 hours
+const field = 'w-full rounded-xl bg-gray-50 px-3 py-2.5 outline-none ring-1 ring-gray-200 focus:bg-white focus:ring-2 focus:ring-brand-200 disabled:text-gray-500'
+const card = 'animate-fade-up rounded-xl bg-white p-4 shadow-sm ring-1 ring-black/5 md:p-5'
+const btnMain = 'inline-flex items-center gap-2 rounded-full bg-brand-800 px-4 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-40'
+const btnOutline = 'inline-flex items-center gap-2 rounded-full px-4 py-2 text-brand-800 ring-1 ring-brand-200 hover:bg-brand-50 disabled:opacity-40'
+
+// "About 29 backups, going back 1 year"
+function keepSummary(k: BackupKeep, h: number) {
+  const total = k.interval + k.daily + k.weekly + k.monthly + k.yearly
+  const back = k.yearly ? `${k.yearly} year${k.yearly > 1 ? 's' : ''}` : k.monthly ? `${k.monthly} month${k.monthly > 1 ? 's' : ''}` : k.weekly ? `${k.weekly} week${k.weekly > 1 ? 's' : ''}` : k.daily ? `${k.daily} day${k.daily > 1 ? 's' : ''}` : `${k.interval * h} hours`
+  return `About ${total} backups saved, back to ${back}.`
+}
+
+function useToken() {
+  const auth = useAuth()
+  const token = useRef('')
+  token.current = auth.user?.access_token ?? ''
+  return () => token.current
+}
+
+export default function AdminBackupsPage() {
+  const roles = useRoles()
+  const isSuper = roles.includes('mail-super-admin')
+  const getToken = useToken()
+  const qc = useQueryClient()
+  const { notify, fail } = useNotice()
+  const confirm = useConfirm()
+  const { data, isLoading, error } = useQuery({ queryKey: ['admin', 'backups'], queryFn: () => adminApi.backupInfo(getToken()), refetchInterval: 15_000 })
+  const [busy, setBusy] = useState(false)
+  const [review, setReview] = useState<{ title: string; changes: string[]; check: string; confirmText: string; run: () => Promise<unknown> } | null>(null)
+  const [editing, setEditing] = useState<BackupLocation | 'new' | null>(null)
+
+  const settings = data?.settings ?? null
+  const full = isSuper && settings?.locations ? (settings as BackupSettings) : null
+  const h = settings?.schedule.intervalHours ?? 4
+  const history = data?.status.history ?? []
+  const running = data?.status.running
+  const last = history[0]
+
+  async function act(action: () => Promise<unknown>, message: string) {
+    setBusy(true)
+    try {
+      await action()
+      await qc.invalidateQueries({ queryKey: ['admin', 'backups'] })
+      notify(message)
+      return true
+    } catch (e) {
+      fail(e)
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+  const saveSettings = (next: BackupSettings, message: string) => act(() => adminApi.saveBackupSettings(getToken(), next), message)
+
+  async function backUpNow() {
+    const ok = await confirm({ title: 'Back up now?', message: 'Mail keeps working while the backup runs.', confirmText: 'Back up now' })
+    if (ok) await act(() => adminApi.runBackup(getToken(), 'quick'), 'Backup requested')
+  }
+
+  return (
+    <AppLayout>
+      <article className="min-w-0 flex-1 overflow-y-auto bg-gray-50 p-4 md:p-6">
+        <div className="mx-auto max-w-5xl space-y-4">
+          <div className="flex animate-fade-up items-center gap-3">
+            <DatabaseBackup size={24} className="text-brand-800" />
+            <h1 className="text-xl font-semibold">Backups</h1>
+          </div>
+
+          {error && <p className="rounded-xl bg-red-50 p-3 text-red-800">{error instanceof Error ? error.message : String(error)}</p>}
+          {isLoading && <div className="h-32 animate-pulse rounded-xl bg-white shadow-sm ring-1 ring-black/5" />}
+          {data && !settings && (
+            <div className="flex gap-3 rounded-xl bg-amber-50 p-4 text-amber-900">
+              <AlertTriangle size={20} className="mt-0.5 shrink-0" />
+              <p>The backup timer has not run on the server yet. Install it first (Setup Guide, automatic backups).</p>
+            </div>
+          )}
+
+          {settings && (
+            <>
+              {/* ---------- Status ---------- */}
+              <section className={card}>
+                <div className="flex flex-wrap items-start gap-4">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    {/* Result on the first line, its date under it */}
+                    {(() => {
+                      const [icon, title, date, tone] = running
+                        ? [<Loader2 key="i" size={20} className="animate-spin text-brand-700" />, 'Backup running', `Since ${when(running.startedAt)}`, 'text-gray-900']
+                        : data?.runRequested
+                          ? [<Loader2 key="i" size={20} className="animate-spin text-brand-700" />, 'Backup requested', 'Starting soon', 'text-gray-900']
+                          : last?.ok
+                            ? [<CheckCircle2 key="i" size={20} className="text-green-600" />, 'Last backup: Success', when(last.startedAt), 'text-green-800']
+                            : last
+                              ? [<XCircle key="i" size={20} className="text-red-600" />, 'Last backup: Failed', when(last.startedAt), 'text-red-700']
+                              : [null, 'No backup yet', '', 'text-gray-900']
+                      return (
+                        <div className="flex items-start gap-2">
+                          <span className="mt-0.5 shrink-0">{icon}</span>
+                          <div>
+                            <div className={`font-semibold ${tone}`}>{title}</div>
+                            {date && <div className="text-sm text-gray-600">{date}</div>}
+                          </div>
+                        </div>
+                      )
+                    })()}
+                    {isSuper && last && !last.ok && <p className="text-sm text-red-700">{last.error}</p>}
+                    <p className="text-sm text-gray-600">
+                      Periodic backup every {h} hours, nightly backup at {settings.schedule.nightlyAt}
+                      {settings.schedule.nightlyPause ? ' (mail stops briefly)' : ''}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button disabled={busy || !!running || data?.runRequested} className={btnMain} onClick={backUpNow}>
+                      <Play size={16} /> Back up now
+                    </button>
+                    {isSuper && (
+                      <button
+                        disabled={busy || !!running || data?.runRequested}
+                        className="inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-red-700 ring-1 ring-red-200 hover:bg-red-50 disabled:opacity-40"
+                        onClick={() =>
+                          setReview({
+                            title: 'Run a full backup now?',
+                            changes: [
+                              'Mail, sign-in and the web app stop working until the backup is finished (up to a few minutes).',
+                              'Use it before an upgrade or a big change. It also removes old backups beyond each location’s saved backups limit.',
+                            ],
+                            check: 'I understand that mail stops until the backup is finished.',
+                            confirmText: 'Run full backup',
+                            run: () => act(() => adminApi.runBackup(getToken(), 'full'), 'Full backup requested'),
+                          })
+                        }
+                      >
+                        Full backup
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </section>
+
+              {/* ---------- Schedule ---------- */}
+              {full && <ScheduleCard settings={full} busy={busy} onSave={(next, changes) =>
+                setReview({ title: 'Change the backup schedule?', changes, check: 'I understand the consequences.', confirmText: 'Save schedule', run: () => saveSettings(next, 'Schedule saved') })
+              } />}
+
+              {/* ---------- Locations ---------- */}
+              {full && (
+                <section className={card}>
+                  <div className="mb-3 flex flex-wrap items-center gap-3">
+                    <h2 className="font-semibold">Backup locations</h2>
+                    <button className={`${btnOutline} ml-auto`} onClick={() => setEditing('new')}>
+                      <Plus size={16} /> Add location
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    {full.locations.map((l) => (
+                      <div key={l.id} className={`flex flex-wrap items-center gap-3 rounded-xl p-3 ring-1 ${l.enabled ? 'ring-gray-200' : 'bg-gray-50 ring-gray-100'}`}>
+                        <HardDrive size={20} className={l.enabled ? 'text-brand-800' : 'text-gray-400'} />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2 font-medium">
+                            {l.name}
+                            {l.isDefault && <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-normal text-gray-600">Default</span>}
+                            {!l.enabled && <span className="text-sm font-normal text-gray-500">(off)</span>}
+                          </div>
+                          <div className="truncate font-mono text-xs text-gray-500">{l.path}</div>
+                          <div className="mt-1 flex flex-wrap gap-1.5">
+                            {USE.filter((u) => l.use[u.key]).map((u) => (
+                              <span key={u.key} className="rounded-full bg-brand-50 px-2 py-0.5 text-xs text-brand-900">
+                                {u.label(h)}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="mt-1 text-xs text-gray-500">{keepSummary(l.keep, h)}</div>
+                        </div>
+                        {!l.isDefault && <Switch
+                          label={`${l.name} on or off`}
+                          checked={l.enabled}
+                          disabled={busy}
+                          onChange={(on) =>
+                            setReview({
+                              title: on ? `Switch on ${l.name}?` : `Switch off ${l.name}?`,
+                              changes: [
+                                on
+                                  ? `Backups are written to ${l.path} again. The folder must exist on the server.`
+                                  : `No new backups are written to ${l.path}. The backups already there stay, but get older every day.`,
+                              ],
+                              check: 'I understand the consequences.',
+                              confirmText: on ? 'Switch on' : 'Switch off',
+                              run: () => saveSettings({ ...full, locations: full.locations.map((x) => (x.id === l.id ? { ...x, enabled: on } : x)) }, `${l.name} switched ${on ? 'on' : 'off'}`),
+                            })
+                          }
+                        />}
+                        <button className="rounded-full p-2 text-gray-600 hover:bg-gray-100" title="Edit" onClick={() => setEditing(l)}>
+                          <Pencil size={18} />
+                        </button>
+                        {!l.isDefault && <button
+                          className="rounded-full p-2 text-gray-500 hover:bg-red-50 hover:text-red-700"
+                          title="Delete"
+                          onClick={() =>
+                            setReview({
+                              title: `Delete location ${l.name}?`,
+                              changes: [
+                                `No new backups are written to ${l.path}.`,
+                                'The backups already in that folder are NOT erased. Restoring them later needs this folder and the backup password.',
+                              ],
+                              check: 'I understand the consequences.',
+                              confirmText: 'Delete location',
+                              run: () => saveSettings({ ...full, locations: full.locations.filter((x) => x.id !== l.id) }, `${l.name} removed`),
+                            })
+                          }
+                        >
+                          <Trash2 size={18} />
+                        </button>}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* ---------- Notifications ---------- */}
+              {full && (
+                <section className={card}>
+                  <h2 className="mb-3 font-semibold">Notifications</h2>
+                  <div className="space-y-2">
+                    {(
+                      [
+                        ['report', 'Daily report', 'One email at 07:00 to every super admin: all backups of the last 24 hours, OK or failed.'],
+                        ['alert', 'Alert when a backup fails', 'An email right away to every super admin, for every failed backup.'],
+                      ] as const
+                    ).map(([key, label, hint]) => (
+                      <div key={key} className="flex items-center justify-between gap-4 rounded-xl px-3 py-3 ring-1 ring-gray-100">
+                        <div>
+                          <div className="font-medium">{label}</div>
+                          <div className="text-sm text-gray-500">{hint}</div>
+                        </div>
+                        <Switch
+                          label={label}
+                          checked={full.notify[key]}
+                          disabled={busy}
+                          onChange={(on) => act(() => adminApi.saveBackupNotify(getToken(), { ...full.notify, [key]: on }), `${label}: ${on ? 'on' : 'off'}`)}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* ---------- History ---------- */}
+              <HistoryCard history={history} hours={h} isSuper={isSuper} locations={full?.locations ?? []} />
+            </>
+          )}
+        </div>
+      </article>
+
+      <ReviewDialog review={review} busy={busy} onClose={() => setReview(null)} />
+      {full && (
+        <LocationDialog
+          location={editing}
+          settings={full}
+          onClose={() => setEditing(null)}
+          onSave={(loc, changes) => {
+            const exists = full.locations.some((x) => x.id === loc.id)
+            const next = { ...full, locations: exists ? full.locations.map((x) => (x.id === loc.id ? loc : x)) : [...full.locations, loc] }
+            setEditing(null)
+            setReview({
+              title: exists ? `Save changes to ${loc.name}?` : `Add location ${loc.name}?`,
+              changes,
+              check: 'I understand the consequences.',
+              confirmText: exists ? 'Save location' : 'Add location',
+              run: () => saveSettings(next, exists ? `${loc.name} saved` : `${loc.name} added`),
+            })
+          }}
+        />
+      )}
+    </AppLayout>
+  )
+}
+
+// ---------------------------------------------------------------- Schedule
+
+function ScheduleCard({ settings, busy, onSave }: { settings: BackupSettings; busy: boolean; onSave: (next: BackupSettings, changes: string[]) => void }) {
+  const [draft, setDraft] = useState(settings.schedule)
+  const [base, setBase] = useState(settings.schedule)
+  if (JSON.stringify(base) !== JSON.stringify(settings.schedule)) {
+    setBase(settings.schedule)
+    setDraft(settings.schedule)
+  }
+  const changed = JSON.stringify(draft) !== JSON.stringify(settings.schedule)
+  const a = settings.schedule
+  const changes: string[] = []
+  if (draft.intervalHours > a.intervalHours) changes.push(`Periodic backup every ${draft.intervalHours} hours instead of ${a.intervalHours}: if the server fails, up to ${draft.intervalHours} hours of mail can be lost.`)
+  if (draft.intervalHours < a.intervalHours) changes.push(`Periodic backup every ${draft.intervalHours} hours instead of ${a.intervalHours}: more backups, more disk space and more work for the server.`)
+  if (draft.intervalHours !== a.intervalHours) {
+    const n = settings.locations.find((l) => l.isDefault)?.keep.interval ?? 0
+    changes.push(`The default backup keeps the latest ${n} periodic backups: that now covers about ${n * draft.intervalHours} hours instead of ${n * a.intervalHours}. Old history rows keep their label.`)
+  }
+  if (draft.nightlyAt !== a.nightlyAt) changes.push(`The nightly backup moves to ${draft.nightlyAt}${draft.nightlyPause ? '. Mail stops for up to a few minutes at that time.' : '.'}`)
+  if (a.nightlyPause && !draft.nightlyPause) changes.push('Mail no longer stops during the nightly backup: no break for users, but the copy is slightly less reliable.')
+  if (!a.nightlyPause && draft.nightlyPause) changes.push(`Mail stops for up to a few minutes every night at ${draft.nightlyAt}.`)
+
+  return (
+    <section className={card}>
+      <h2 className="mb-3 font-semibold">Schedule</h2>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <label className="block">
+          <span className="mb-1 block text-sm text-gray-600">Periodic backup every</span>
+          <select className={`${field} cursor-pointer`} value={draft.intervalHours} onChange={(e) => setDraft({ ...draft, intervalHours: Number(e.target.value) })}>
+            {INTERVALS.map((n) => (
+              <option key={n} value={n}>
+                {n} hour{n > 1 ? 's' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-sm text-gray-600">Nightly backup at</span>
+          {/* Own 24-hour list: the browser's time picker follows the computer's AM/PM setting */}
+          <select className={`${field} cursor-pointer`} value={draft.nightlyAt} onChange={(e) => setDraft({ ...draft, nightlyAt: e.target.value })}>
+            {(TIMES.includes(draft.nightlyAt) ? TIMES : [draft.nightlyAt, ...TIMES]).map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="mt-4 flex items-center justify-between gap-4 rounded-xl px-3 py-3 ring-1 ring-gray-100">
+        <div>
+          <div className="font-medium">Stop mail during the nightly backup</div>
+          <div className="text-sm text-gray-500">Up to a few minutes. Gives the most reliable copy.</div>
+        </div>
+        <Switch label="Stop mail during the nightly backup" checked={draft.nightlyPause} onChange={(v) => setDraft({ ...draft, nightlyPause: v })} />
+      </div>
+      <div className="mt-4 flex justify-end gap-2">
+        {changed && (
+          <button className="rounded-full px-4 py-2.5 text-gray-700 hover:bg-gray-100" onClick={() => setDraft(settings.schedule)}>
+            Undo changes
+          </button>
+        )}
+        <button disabled={!changed || busy} className={btnMain} onClick={() => onSave({ ...settings, schedule: draft }, changes)}>
+          <Save size={16} /> Save schedule
+        </button>
+      </div>
+    </section>
+  )
+}
+
+// ---------------------------------------------------------------- Location add / edit
+
+const EMPTY: Omit<BackupLocation, 'id'> = {
+  name: '',
+  path: '',
+  enabled: true,
+  use: { quick: false, nightly: true, manual: true },
+  keep: { interval: 1, daily: 7, weekly: 4, monthly: 12, yearly: 0 },
+}
+
+function LocationDialog({
+  location,
+  settings,
+  onClose,
+  onSave,
+}: {
+  location: BackupLocation | 'new' | null
+  settings: BackupSettings
+  onClose: () => void
+  onSave: (loc: BackupLocation, changes: string[]) => void
+}) {
+  const h = settings.schedule.intervalHours
+  const [form, setForm] = useState<BackupLocation | null>(null)
+  const [key, setKey] = useState<string | null>(null)
+  const k = location === null ? null : location === 'new' ? 'new' : location.id
+  if (k !== key) {
+    setKey(k)
+    setForm(location === null ? null : location === 'new' ? { ...EMPTY, id: `loc-${Date.now().toString(36)}` } : structuredClone(location))
+  }
+  const before = location && location !== 'new' ? location : null
+  const err =
+    form && !form.name.trim()
+      ? 'Give the location a name.'
+      : form && !/^\/[A-Za-z0-9._\-/]+$/.test(form.path.trim())
+        ? 'Folder must be a full path on the server without spaces, e.g. /mnt/backup-disk/restic-repo'
+        : form && settings.locations.some((x) => x.id !== form.id && x.path === form.path.trim())
+          ? 'Another location already uses this folder.'
+          : form && !Object.values(form.use).some(Boolean)
+            ? 'Tick at least one type of backup.'
+            : form && KEEP_ROWS.some((r) => form.keep[r.key] < KEEP_MIN[r.key])
+              ? 'Saved backups limit: at least 1 for each row (yearly can be 0).'
+              : ''
+
+  function changes(f: BackupLocation): string[] {
+    const out: string[] = []
+    if (!before) {
+      out.push(`New backup set in ${f.path}. The folder must exist on the server (for example the second disk, mounted); the first backup there copies everything and takes longer.`)
+      return out
+    }
+    if (before.path !== f.path) out.push(`Folder changes to ${f.path}: a NEW backup set starts there. Backups in ${before.path} are not moved or deleted; restoring them needs the old folder.`)
+    for (const u of USE) {
+      if (before.use[u.key] && !f.use[u.key]) out.push(`${u.label(h)} backups no longer go to ${f.name}.`)
+      if (!before.use[u.key] && f.use[u.key]) out.push(`${u.label(h)} backups also go to ${f.name}.`)
+    }
+    const fewer = KEEP_ROWS.filter((r) => f.keep[r.key] < before.keep[r.key]).map((r) => `${r.label(h)} ${before.keep[r.key]} → ${f.keep[r.key]}`)
+    if (fewer.length) out.push(`Fewer saved backups (${fewer.join(', ')}): older backups beyond the new limit are DELETED FOR GOOD at the next nightly backup.`)
+    if (KEEP_ROWS.some((r) => f.keep[r.key] > before.keep[r.key])) out.push('More saved backups: uses more disk space.')
+    if (before.name !== f.name) out.push(`Renamed to ${f.name}.`)
+    if (!out.length) out.push('No change.')
+    return out
+  }
+
+  return (
+    <Dialog open={!!location} title={location === 'new' ? 'Add backup location' : `Edit ${before?.name ?? ''}`} onClose={onClose}>
+      {form && (
+        <div className="space-y-4">
+          <label className="block">
+            <span className="mb-1 block text-sm text-gray-600">Name</span>
+            <input className={field} placeholder="e.g. Second disk" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-sm text-gray-600">Folder on the server</span>
+            <input className={`${field} font-mono text-sm`} placeholder="e.g. /mnt/backup-disk/restic-repo" value={form.path} onChange={(e) => setForm({ ...form, path: e.target.value })} />
+          </label>
+          <div>
+            <span className="block text-sm text-gray-600">Receives these backups</span>
+            {form.isDefault && <span className="mb-1 block text-xs text-amber-700">The default backup always receives periodic and nightly backups.</span>}
+            <div className="mt-1 flex flex-wrap gap-2">
+              {USE.map((u) => {
+                const locked = !!form.isDefault && u.key !== 'manual'
+                return (
+                  <label
+                    key={u.key}
+                    className={`flex items-center gap-2 rounded-full px-3 py-1.5 ring-1 ${locked ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'} ${form.use[u.key] ? 'bg-brand-50 text-brand-900 ring-brand-200' : 'ring-gray-200'}`}
+                  >
+                    <input
+                      type="checkbox"
+                      className="accent-brand-800"
+                      disabled={locked}
+                      checked={locked || form.use[u.key]}
+                      onChange={(e) => setForm({ ...form, use: { ...form.use, [u.key]: e.target.checked } })}
+                    />
+                    {u.label(h)}
+                  </label>
+                )
+              })}
+            </div>
+          </div>
+          <div>
+            <span className="block text-sm text-gray-600">Saved backups limit</span>
+            <span className="mb-2 block text-xs text-amber-700">At least 1 for each row; yearly can be 0.</span>
+            <div className="space-y-2">
+              {KEEP_ROWS.map((r) => (
+                <div key={r.key} className="flex items-center gap-3">
+                  <span className="flex-1 text-sm">{r.label(h)}</span>
+                  <span className="text-xs text-gray-500">keep up to</span>
+                  <input
+                    type="number"
+                    min={KEEP_MIN[r.key]}
+                    className="w-20 rounded-xl bg-gray-50 px-3 py-2 text-right outline-none ring-1 ring-gray-200 focus:bg-white focus:ring-2 focus:ring-brand-200"
+                    value={form.keep[r.key]}
+                    onChange={(e) => setForm({ ...form, keep: { ...form.keep, [r.key]: Math.max(KEEP_MIN[r.key], Number(e.target.value) || 0) } })}
+                  />
+                </div>
+              ))}
+            </div>
+            <p className="mt-2 text-xs text-gray-600">{keepSummary(form.keep, h)}</p>
+          </div>
+          {err && <p className="text-sm text-red-700">{err}</p>}
+          <div className="flex justify-end gap-2">
+            <button className="rounded-full px-4 py-2.5 text-gray-700 hover:bg-gray-100" onClick={onClose}>
+              Cancel
+            </button>
+            <button disabled={!!err} className={btnMain} onClick={() => {
+                // The default backup always keeps every-N-hours + nightly
+                const f = { ...form, name: form.name.trim(), path: form.path.trim(), use: form.isDefault ? { ...form.use, quick: true, nightly: true } : form.use }
+                onSave(f, changes(f))
+              }}>
+              Continue
+            </button>
+          </div>
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
+// ---------------------------------------------------------------- Consequences + "I understand"
+
+function ReviewDialog({
+  review,
+  busy,
+  onClose,
+}: {
+  review: { title: string; changes: string[]; check: string; confirmText: string; run: () => Promise<unknown> } | null
+  busy: boolean
+  onClose: () => void
+}) {
+  const [understood, setUnderstood] = useState(false)
+  const [title, setTitle] = useState<string | null>(null)
+  if ((review?.title ?? null) !== title) {
+    setTitle(review?.title ?? null)
+    setUnderstood(false)
+  }
+  return (
+    <Dialog open={!!review} title={review?.title ?? ''} onClose={onClose}>
+      {review && (
+        <div className="space-y-4">
+          <div className="flex gap-3 rounded-xl bg-red-50 p-3 text-red-900">
+            <AlertTriangle size={20} className="mt-0.5 shrink-0" />
+            <ul className="list-disc space-y-1 pl-4 text-sm">
+              {review.changes.map((c, i) => (
+                <li key={i}>{c}</li>
+              ))}
+            </ul>
+          </div>
+          <label className="flex cursor-pointer items-start gap-3 rounded-xl p-2 ring-1 ring-gray-200">
+            <input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-red-700" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
+            <span className="font-medium">{review.check}</span>
+          </label>
+          <div className="flex justify-end gap-2">
+            <button className="rounded-full px-4 py-2.5 text-gray-700 hover:bg-gray-100" onClick={onClose}>
+              Cancel
+            </button>
+            <button
+              disabled={!understood || busy}
+              className="rounded-full bg-red-600 px-5 py-2.5 font-medium text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-40"
+              onClick={async () => {
+                const run = review.run
+                onClose()
+                await run()
+              }}
+            >
+              {review.confirmText}
+            </button>
+          </div>
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
+// ---------------------------------------------------------------- History
+
+type Filter = 'all' | 'problems' | 'scheduled' | 'nightly' | 'manual'
+
+function HistoryCard({ history, hours, isSuper, locations }: { history: BackupRun[]; hours: number; isSuper: boolean; locations: BackupLocation[] }) {
+  const [filter, setFilter] = useState<Filter>('all')
+  const [loc, setLoc] = useState('all')
+  const [open, setOpen] = useState<BackupRun | null>(null)
+  const shown = history
+    .filter((r) => (filter === 'all' ? true : filter === 'problems' ? !r.ok : r.reason === filter))
+    .filter((r) => loc === 'all' || r.results?.some((x) => x.locationId === loc))
+  const chips: [Filter, string][] = [
+    ['all', 'All'],
+    ['problems', 'Failed'],
+    ['scheduled', 'Periodic'],
+    ['nightly', 'Nightly'],
+    ['manual', 'Manual'],
+  ]
+  return (
+    <section className={card}>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <h2 className="mr-2 font-semibold">Backup history</h2>
+        {chips.map(([f, label]) => (
+          <button
+            key={f}
+            title={f === 'scheduled' ? `Periodic backups (now every ${hours} hours), also those made with an older interval` : undefined}
+            className={`rounded-full px-3 py-1 text-sm ${filter === f ? 'bg-brand-100 font-medium text-brand-900' : 'text-gray-600 hover:bg-gray-100'}`} onClick={() => setFilter(f)}>
+            {label}
+          </button>
+        ))}
+        {isSuper && locations.length > 1 && (
+          <select className="ml-auto rounded-full bg-gray-50 px-3 py-1 text-sm ring-1 ring-gray-200" value={loc} onChange={(e) => setLoc(e.target.value)}>
+            <option value="all">All locations</option>
+            {locations.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.name}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      {shown.length === 0 ? (
+        <p className="text-gray-500">{history.length ? 'Nothing matches this filter.' : 'No backups yet.'}</p>
+      ) : (
+        <div className="divide-y divide-gray-100">
+          {shown.slice(0, 50).map((r) => (
+            <button key={r.id} className="flex w-full flex-wrap items-center gap-x-4 gap-y-1 py-2.5 text-left hover:bg-gray-50" onClick={() => setOpen(r)}>
+              {r.ok ? <CheckCircle2 size={18} className="shrink-0 text-green-600" /> : <XCircle size={18} className="shrink-0 text-red-600" />}
+              <span className="w-40 shrink-0 text-sm">{when(r.startedAt)}</span>
+              <span className="w-32 shrink-0 text-sm text-gray-600">{typeLabel(r)}</span>
+              <span className="flex min-w-0 flex-1 flex-wrap gap-1.5">
+                {(r.results ?? []).map((x) => (
+                  <span key={x.locationId} className={`rounded-full px-2 py-0.5 text-xs ${x.ok ? 'bg-green-50 text-green-800' : 'bg-red-50 text-red-700'}`}>
+                    {x.ok ? '✓' : '✗'} {x.name}
+                  </span>
+                ))}
+                {!r.results?.length && !r.ok && <span className="text-xs text-red-700">Failed before copying</span>}
+              </span>
+              <span className="text-xs text-gray-500">{duration(r)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <RunDialog run={open} isSuper={isSuper} onClose={() => setOpen(null)} />
+    </section>
+  )
+}
+
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex gap-3 text-sm">
+      <span className="w-28 shrink-0 text-gray-500">{label}</span>
+      <span className="min-w-0 flex-1">{children}</span>
+    </div>
+  )
+}
+
+function RunDialog({ run, isSuper, onClose }: { run: BackupRun | null; isSuper: boolean; onClose: () => void }) {
+  return (
+    <Dialog open={!!run} title="Backup details" onClose={onClose}>
+      {run && (
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <Row label="Result">{run.ok ? <span className="text-green-700">Success</span> : <span className="text-red-700">Failed</span>}</Row>
+            <Row label="Type">{typeLabel(run)}</Row>
+            <Row label="Started by">{run.requestedBy === 'schedule' ? 'Schedule' : run.requestedBy}</Row>
+            <Row label="Started">{when(run.startedAt)}</Row>
+            <Row label="Duration">{duration(run)}</Row>
+            {isSuper && run.error && <Row label="Error">{run.error}</Row>}
+          </div>
+          <div className="space-y-2">
+            {(run.results ?? []).map((x) => (
+              <div key={x.locationId} className={`rounded-xl p-3 text-sm ring-1 ${x.ok ? 'ring-green-100' : 'bg-red-50 ring-red-100'}`}>
+                <div className="font-medium">
+                  {x.ok ? '✓' : '✗'} {x.name}
+                </div>
+                {isSuper && (
+                  <div className="mt-1 space-y-0.5 text-xs text-gray-600">
+                    <div className="font-mono">{x.path}</div>
+                    {x.ok ? (
+                      <div>
+                        Snapshot <span className="font-mono">{x.snapshot}</span> · added {size(x.bytesAdded)}
+                        {x.repoSize !== undefined ? ` · location size ${size(x.repoSize)}, ${x.snapshotCount ?? '?'} backups saved` : ''}
+                      </div>
+                    ) : (
+                      <div className="text-red-700">{x.error}</div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+          {isSuper && run.log?.length ? (
+            <details className="rounded-xl ring-1 ring-gray-200">
+              <summary className="cursor-pointer px-3 py-2 text-sm font-medium">Log of this backup</summary>
+              <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all border-t border-gray-100 p-3 text-xs text-gray-700">{run.log.join('\n')}</pre>
+            </details>
+          ) : null}
+          {isSuper && run.ok && <p className="text-xs text-gray-500">To restore from this backup, see Runbook › Restore and use the snapshot id above.</p>}
+        </div>
+      )}
+    </Dialog>
+  )
+}

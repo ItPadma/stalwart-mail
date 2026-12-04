@@ -1,0 +1,224 @@
+import { readFile, rename, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { Router } from 'express'
+import { z } from 'zod'
+import { audit } from '../audit.js'
+import { requireRole, type Admin } from '../auth.js'
+import { cfg, ROLES } from '../config.js'
+
+// Admin › Backups. The backups themselves run on the server (infra/backup/runner.py, systemd timer);
+// this page reads their status and writes their settings (infra/backup is mounted at /backup).
+//   admin:       status, "Back up now", history with OK / Failed
+//   super admin: + full backup, schedule, locations, notifications, folder paths, logs, snapshot ids
+export const backups = Router()
+const VIEW = [ROLES.superAdmin, ROLES.admin]
+
+export type LocationResult = {
+  locationId: string
+  name: string
+  path: string
+  ok: boolean
+  error?: string
+  snapshot?: string
+  bytesAdded?: number
+  repoSize?: number
+  snapshotCount?: number
+}
+export type BackupRun = {
+  id: string
+  reason: 'scheduled' | 'nightly' | 'manual'
+  kind: 'quick' | 'full'
+  requestedBy: string
+  intervalHours?: number
+  startedAt: string
+  endedAt?: string
+  ok: boolean
+  error?: string
+  results?: LocationResult[]
+  log?: string[]
+}
+export type BackupStatus = { running?: BackupRun | null; history: BackupRun[] }
+
+const Keep = z.object({
+  interval: z.number().int().min(0).max(200),
+  daily: z.number().int().min(0).max(365),
+  weekly: z.number().int().min(0).max(260),
+  monthly: z.number().int().min(0).max(240),
+  yearly: z.number().int().min(0).max(50),
+})
+const Location = z.object({
+  id: z.string().regex(/^[a-z0-9-]{1,40}$/),
+  isDefault: z.boolean().optional(), // the "Default backup": always on, always every-N-hours + nightly
+  name: z.string().trim().min(1).max(40),
+  path: z.string().trim().regex(/^\/[A-Za-z0-9._\-/]+$/, 'Folder must be a full path on the server without spaces, e.g. /mnt/backup-disk/restic-repo'),
+  enabled: z.boolean(),
+  use: z.object({ quick: z.boolean(), nightly: z.boolean(), manual: z.boolean() }),
+  keep: Keep.refine((k) => k.interval >= 1 && k.daily >= 1 && k.weekly >= 1 && k.monthly >= 1, 'Saved backups limit: at least 1 for each row (yearly can be 0)'),
+})
+const Notify = z.object({ report: z.boolean(), alert: z.boolean() })
+export const Settings = z
+  .object({
+    schedule: z.object({
+      intervalHours: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(6), z.literal(8), z.literal(12), z.literal(24)]),
+      // Night only: 19:00 to 04:59 (keeps the nightly pause out of office hours)
+      nightlyAt: z.string().regex(/^(19|2[0-3]|0[0-4]):[0-5]\d$/, 'The nightly backup must be between 19:00 and 04:30'),
+      nightlyPause: z.boolean(),
+    }),
+    locations: z.array(Location).min(1).max(5),
+    notify: Notify,
+    composeProject: z.string().default('infra'),
+  })
+  .superRefine((s, ctx) => {
+    const ids = new Set(s.locations.map((l) => l.id))
+    if (ids.size !== s.locations.length) ctx.addIssue({ code: 'custom', message: 'Two locations have the same id' })
+    const paths = new Set(s.locations.map((l) => l.path))
+    if (paths.size !== s.locations.length) ctx.addIssue({ code: 'custom', message: 'Two locations use the same folder' })
+    const defaults = s.locations.filter((l) => l.isDefault)
+    if (defaults.length !== 1) ctx.addIssue({ code: 'custom', message: 'There must be exactly one Default backup location' })
+    else if (!defaults[0].enabled || !defaults[0].use.quick || !defaults[0].use.nightly)
+      ctx.addIssue({ code: 'custom', message: 'The Default backup is always on and always receives every-N-hours and nightly backups' })
+    if (!s.locations.some((l) => l.enabled && l.use.manual)) ctx.addIssue({ code: 'custom', message: 'At least one switched-on location must receive manual backups' })
+  })
+export type BackupSettings = z.infer<typeof Settings>
+
+const file = (name: string) => join(cfg.backupDir, name)
+async function readJson<T>(name: string, fallback: T): Promise<T> {
+  try {
+    return JSON.parse(await readFile(file(name), 'utf8')) as T
+  } catch {
+    return fallback
+  }
+}
+async function writeJson(name: string, data: unknown) {
+  const tmp = file(`${name}.tmp`)
+  await writeFile(tmp, JSON.stringify(data, null, 2))
+  await rename(tmp, file(name))
+}
+
+export const readStatus = () => readJson<BackupStatus>('status.json', { history: [] })
+// Settings in the current shape (the first version had one location; the server converts it too)
+export async function readSettings(): Promise<BackupSettings | null> {
+  const raw = await readJson<any>('settings.json', null)
+  if (!raw) return null
+  if (raw.location) {
+    const k = raw.keep ?? {}
+    return {
+      schedule: { intervalHours: raw.intervalHours ?? 4, nightlyAt: raw.nightlyAt ?? '02:00', nightlyPause: raw.nightlyPause ?? true },
+      locations: [
+        {
+          id: 'local',
+          name: 'Default backup',
+          isDefault: true,
+          path: raw.location,
+          enabled: true,
+          use: { quick: true, nightly: true, manual: true },
+          keep: { interval: k.last ?? 6, daily: k.daily ?? 7, weekly: k.weekly ?? 4, monthly: k.monthly ?? 12, yearly: k.yearly ?? 0 },
+        },
+      ],
+      notify: { report: raw.notify?.success ?? true, alert: raw.notify?.failure ?? true },
+      composeProject: raw.composeProject ?? 'infra',
+    }
+  }
+  const s = raw as BackupSettings
+  if (s.locations?.length && !s.locations.some((l) => l.isDefault)) {
+    s.locations[0] = { ...s.locations[0], isDefault: true, name: s.locations[0].name === 'Local disk' ? 'Default backup' : s.locations[0].name }
+  }
+  return s
+}
+
+// ---------- Audit: every change by name, with a plain sentence ----------
+const USE_LABEL = { quick: 'Periodic', nightly: 'Nightly', manual: 'Manual' } as const
+const uses = (l: BackupSettings['locations'][number]) => (Object.keys(USE_LABEL) as (keyof typeof USE_LABEL)[]).filter((k) => l.use[k]).map((k) => USE_LABEL[k]).join(', ')
+const keeps = (k: BackupSettings['locations'][number]['keep']) =>
+  `periodic ${k.interval}, daily ${k.daily}, weekly ${k.weekly}, monthly ${k.monthly}, yearly ${k.yearly}`
+
+export function describeChanges(a: BackupSettings | null, b: BackupSettings): [action: string, target: string, detail: string][] {
+  const out: [string, string, string][] = []
+  const sa = a?.schedule
+  const sb = b.schedule
+  if (!sa || sa.intervalHours !== sb.intervalHours) out.push(['backup.schedule', 'schedule', `Periodic backup every ${sa?.intervalHours ?? '?'} → ${sb.intervalHours} hours`])
+  if (!sa || sa.nightlyAt !== sb.nightlyAt) out.push(['backup.schedule', 'schedule', `Nightly backup at ${sa?.nightlyAt ?? '?'} → ${sb.nightlyAt}`])
+  if (!sa || sa.nightlyPause !== sb.nightlyPause) out.push(['backup.schedule', 'schedule', `Stop mail during the nightly backup: ${sb.nightlyPause ? 'on' : 'off'}`])
+  const before = new Map((a?.locations ?? []).map((l) => [l.id, l]))
+  for (const l of b.locations) {
+    const o = before.get(l.id)
+    if (!o) {
+      out.push(['backup.location.add', l.name, `Added ${l.name} (${l.path}), receives ${uses(l)}, keeps ${keeps(l.keep)}`])
+      continue
+    }
+    if (o.enabled !== l.enabled) out.push([l.enabled ? 'backup.location.on' : 'backup.location.off', l.name, `Switched ${l.enabled ? 'on' : 'off'} ${l.name}`])
+    const edits: string[] = []
+    if (o.name !== l.name) edits.push(`name ${o.name} → ${l.name}`)
+    if (o.path !== l.path) edits.push(`folder ${o.path} → ${l.path}`)
+    if (uses(o) !== uses(l)) edits.push(`receives ${uses(o) || 'nothing'} → ${uses(l)}`)
+    if (keeps(o.keep) !== keeps(l.keep)) edits.push(`keeps ${keeps(o.keep)} → ${keeps(l.keep)}`)
+    if (edits.length) out.push(['backup.location.edit', l.name, `Changed ${o.name}: ${edits.join('; ')}`])
+  }
+  for (const o of a?.locations ?? []) {
+    if (!b.locations.some((l) => l.id === o.id)) out.push(['backup.location.delete', o.name, `Deleted ${o.name} (${o.path}); backups already there are kept`])
+  }
+  return out
+}
+
+// What an admin (not super admin) may see of a run
+const forAdmin = (r: BackupRun): BackupRun => ({
+  id: r.id,
+  reason: r.reason,
+  kind: r.kind,
+  requestedBy: r.requestedBy,
+  intervalHours: r.intervalHours,
+  startedAt: r.startedAt,
+  endedAt: r.endedAt,
+  ok: r.ok,
+  results: r.results?.map((x) => ({ locationId: x.locationId, name: x.name, path: '', ok: x.ok })),
+})
+
+backups.get('/', requireRole(...VIEW), async (_req, res) => {
+  const admin = res.locals.admin as Admin
+  const isSuper = admin.roles.includes(ROLES.superAdmin)
+  const [settings, status, pending] = await Promise.all([readSettings(), readStatus(), readJson<unknown>('run-now.json', null)])
+  res.json({
+    settings: isSuper ? settings : settings ? { schedule: settings.schedule } : null,
+    status: isSuper ? status : { running: status.running ? forAdmin(status.running) : null, history: status.history.map(forAdmin) },
+    runRequested: !!pending,
+  })
+})
+
+// Schedule and locations: super admin only, and only after "I understand the consequences"
+backups.put('/settings', requireRole(ROLES.superAdmin), async (req, res) => {
+  const admin = res.locals.admin as Admin
+  if (req.body?.understood !== true) return res.status(400).json({ error: 'Please confirm that you understand the consequences.' })
+  const before = await readSettings()
+  const parsed = Settings.safeParse({ ...req.body?.settings, notify: before?.notify ?? { report: true, alert: true } })
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join('; ') })
+  const oldDefault = before?.locations.find((l) => l.isDefault)
+  if (oldDefault && !parsed.data.locations.some((l) => l.id === oldDefault.id && l.isDefault))
+    return res.status(400).json({ error: 'The Default backup cannot be deleted or replaced' })
+  await writeJson('settings.json', parsed.data)
+  for (const [action, target, detail] of describeChanges(before, parsed.data)) await audit(admin, action, target, 'ok', detail)
+  res.json({ ok: true })
+})
+
+// Notification switches: harmless, no checkbox needed
+backups.put('/notify', requireRole(ROLES.superAdmin), async (req, res) => {
+  const admin = res.locals.admin as Admin
+  const parsed = Notify.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid notification settings' })
+  const current = await readSettings()
+  if (!current) return res.status(409).json({ error: 'The backup timer has not run yet on the server. Install it first.' })
+  await writeJson('settings.json', { ...current, notify: parsed.data })
+  if (current.notify.report !== parsed.data.report) await audit(admin, 'backup.notify', 'Daily report', 'ok', `Daily report: ${parsed.data.report ? 'on' : 'off'}`)
+  if (current.notify.alert !== parsed.data.alert) await audit(admin, 'backup.notify', 'Failure alert', 'ok', `Alert when a backup fails: ${parsed.data.alert ? 'on' : 'off'}`)
+  res.json({ ok: true })
+})
+
+// "Back up now" (admin) or "Full backup" (super admin, pauses mail)
+backups.post('/run', requireRole(...VIEW), async (req, res) => {
+  const admin = res.locals.admin as Admin
+  const kind = req.body?.kind === 'full' ? 'full' : 'quick'
+  if (kind === 'full' && !admin.roles.includes(ROLES.superAdmin)) return res.status(403).json({ error: 'Only a super admin can start a full backup.' })
+  if (kind === 'full' && req.body?.understood !== true) return res.status(400).json({ error: 'Please confirm that you understand mail stops during the backup.' })
+  await writeJson('run-now.json', { kind, requestedBy: admin.email, at: new Date().toISOString() })
+  await audit(admin, 'backup.run', kind === 'full' ? 'Full backup' : 'Back up now', 'ok', kind === 'full' ? 'Started a full backup (mail paused)' : 'Started a backup')
+  res.json({ ok: true })
+})

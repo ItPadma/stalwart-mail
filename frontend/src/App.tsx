@@ -4,6 +4,8 @@ import { Navigate, Route, Routes } from 'react-router'
 import { BRAND } from './config'
 import { ConfirmProvider } from './hooks/useConfirm'
 import { NoticeProvider } from './hooks/useNotice'
+import AdminAuditPage from './pages/AdminAuditPage'
+import AdminBackupsPage from './pages/AdminBackupsPage'
 import AdminQuarantinePage from './pages/AdminQuarantinePage'
 import AdminSharedPage from './pages/AdminSharedPage'
 import AdminStaffPage from './pages/AdminStaffPage'
@@ -67,6 +69,8 @@ export default function App() {
         <Route path="/admin/staff" element={<AdminStaffPage />} />
         <Route path="/admin/shared" element={<AdminSharedPage />} />
         <Route path="/admin/quarantine" element={<AdminQuarantinePage />} />
+        <Route path="/admin/backups" element={<AdminBackupsPage />} />
+        <Route path="/admin/audit" element={<AdminAuditPage />} />
         <Route path="*" element={<Navigate to="/mail/inbox" replace />} />
       </Routes>
       </ConfirmProvider>

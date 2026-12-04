@@ -79,6 +79,7 @@ services:
     volumes:
       - admin-audit:/data
       - ./nginx/certs/ca.crt:/certs/ca.crt:ro          # ← new: trust our test CA
+      - ./backup:/backup                               # backup settings + status (Admin › Backups)
     depends_on: [keycloak, stalwart, clamav]
 
   nginx:

@@ -30,6 +30,54 @@ export type Held = {
   reasons: QuarantineReason[]
   releasable: boolean
 }
+export type LocationResult = {
+  locationId: string
+  name: string
+  path: string
+  ok: boolean
+  error?: string
+  snapshot?: string
+  bytesAdded?: number
+  repoSize?: number
+  snapshotCount?: number
+}
+export type BackupRun = {
+  id: string
+  reason: 'scheduled' | 'nightly' | 'manual'
+  kind: 'quick' | 'full'
+  requestedBy: string
+  intervalHours?: number
+  startedAt: string
+  endedAt?: string
+  ok: boolean
+  error?: string
+  results?: LocationResult[]
+  log?: string[]
+}
+export type BackupKeep = { interval: number; daily: number; weekly: number; monthly: number; yearly: number }
+export type BackupLocation = {
+  id: string
+  isDefault?: boolean
+  name: string
+  path: string
+  enabled: boolean
+  use: { quick: boolean; nightly: boolean; manual: boolean }
+  keep: BackupKeep
+}
+export type BackupSettings = {
+  schedule: { intervalHours: number; nightlyAt: string; nightlyPause: boolean }
+  locations: BackupLocation[]
+  notify: { report: boolean; alert: boolean }
+  composeProject?: string
+}
+// Admins get only the schedule; super admins get everything
+export type BackupInfo = {
+  settings: (Partial<BackupSettings> & Pick<BackupSettings, 'schedule'>) | null
+  status: { running?: BackupRun | null; history: BackupRun[] }
+  runRequested: boolean
+}
+export type AuditEntry = { time: string; actor: string; action: string; target: string; result: 'ok' | 'failed'; detail?: string }
+export type AuditQuery = { area: string; result: string; q: string; from: string; to: string }
 export type ScanResult = { result: 'clean' | 'held' | 'virus'; message?: string }
 
 export type Member = { id: string; username: string; email: string; name: string }
@@ -86,6 +134,17 @@ export const adminApi = {
   releaseHeld: (token: string, id: string) =>
     request<{ ok: true }>(token, `/quarantine/${id}/release`, { method: 'POST', body: JSON.stringify({ understood: true }) }),
   deleteHeld: (token: string, id: string) => request<{ ok: true }>(token, `/quarantine/${id}`, { method: 'DELETE' }),
+  backupInfo: (token: string) => request<BackupInfo>(token, '/backups'),
+  saveBackupSettings: (token: string, settings: BackupSettings) =>
+    request<{ ok: true }>(token, '/backups/settings', { method: 'PUT', body: JSON.stringify({ settings, understood: true }) }),
+  saveBackupNotify: (token: string, notify: BackupSettings['notify']) =>
+    request<{ ok: true }>(token, '/backups/notify', { method: 'PUT', body: JSON.stringify(notify) }),
+  runBackup: (token: string, kind: 'quick' | 'full') =>
+    request<{ ok: true }>(token, '/backups/run', { method: 'POST', body: JSON.stringify({ kind, understood: kind === 'full' }) }),
+  auditLog: (token: string, f: AuditQuery, page: number | 'all') => {
+    const qs = new URLSearchParams({ area: f.area, result: f.result, q: f.q, from: f.from, to: f.to, ...(page === 'all' ? { all: '1' } : { page: String(page), limit: '50' }) })
+    return request<{ entries: AuditEntry[]; total: number; start: number; pageSize: number; more: boolean }>(token, `/audit?${qs}`)
+  },
   listStaff: (token: string, search = '') => request<StaffMember[]>(token, `/staff${search ? `?search=${encodeURIComponent(search)}` : ''}`),
   createStaff: (token: string, input: NewStaff) => request<CreatedStaff>(token, '/staff', { method: 'POST', body: JSON.stringify(input) }),
   resetPassword: (token: string, id: string) => request<CreatedStaff>(token, `/staff/${id}/reset-password`, { method: 'POST' }),

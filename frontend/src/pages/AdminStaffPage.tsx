@@ -16,8 +16,6 @@ import { MB } from '../utils/format'
 const GB = 1024 * MB
 const gb = (bytes: number) => (bytes / GB).toFixed(bytes >= 10 * GB ? 0 : 1)
 const QUOTA_CHOICES = [1, 2, 5, 10]
-const FULL_AT = 0.9 // a new size must leave the mailbox below 90% full (same as the red bar)
-const tooSmall = (sizeGB: number, usedBytes: number) => usedBytes >= sizeGB * GB * FULL_AT
 const fullName = (p: StaffMember) => `${p.firstName} ${p.lastName}`.trim() || p.username
 
 const STATUS = {
@@ -232,16 +230,7 @@ export default function AdminStaffPage() {
         person={pending?.kind === 'quota' ? pending.person : null}
         busy={busy}
         onClose={() => !busy && setPending(null)}
-        onSave={async (p, size) => {
-          const from = p.mailbox?.quotaBytes ? `${gb(p.mailbox.quotaBytes)} GB` : 'no limit'
-          setPending(null)
-          const ok = await confirm({
-            title: 'Change mailbox size?',
-            message: `${p.email} goes from ${from} to ${size} GB. They use ${gb(p.mailbox?.usedBytes ?? 0)} GB now.`,
-            confirmText: 'Change size',
-          })
-          if (ok) await run(() => adminApi.setQuota(token.current, p.id, size), `${p.email}: mailbox size ${size} GB`)
-        }}
+        onSave={(p, size) => run(() => adminApi.setQuota(token.current, p.id, size), `${p.email}: mailbox size ${size} GB`)}
       />
 
       {/* One-time password after reset */}
@@ -305,7 +294,7 @@ function QuotaDialog({ person, busy, onClose, onSave }: { person: StaffMember | 
             {QUOTA_CHOICES.map((n) => (
               <button
                 key={n}
-                disabled={tooSmall(n, used)}
+                disabled={n * GB < used}
                 onClick={() => setSize(n)}
                 className={`rounded-xl px-3 py-3 font-medium ring-1 transition disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-400 disabled:line-through disabled:ring-gray-100 ${size === n ? 'bg-brand-50 text-brand-900 ring-brand-300' : 'bg-white ring-gray-200 hover:bg-gray-50'}`}
               >
@@ -313,15 +302,15 @@ function QuotaDialog({ person, busy, onClose, onSave }: { person: StaffMember | 
               </button>
             ))}
           </div>
-          {QUOTA_CHOICES.some((n) => tooSmall(n, used)) && (
-            <p className="rounded-xl bg-gray-50 p-3 text-gray-600">Sizes that would leave the mailbox 90% full or more aren't available.</p>
+          {QUOTA_CHOICES.some((n) => n * GB < used) && (
+            <p className="rounded-xl bg-gray-50 p-3 text-gray-600">Sizes smaller than what is already used are not available. Ask them to clean up first.</p>
           )}
           <div className="flex justify-end gap-2">
             <button disabled={busy} className="rounded-full px-4 py-2.5 text-gray-700 hover:bg-gray-100" onClick={onClose}>
               Cancel
             </button>
             <button
-              disabled={busy || size === current || tooSmall(size, used)}
+              disabled={busy || size === current || size * GB < used}
               className="rounded-full bg-brand-800 px-5 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-50"
               onClick={() => onSave(person, size)}
             >

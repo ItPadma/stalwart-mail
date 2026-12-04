@@ -1,0 +1,11 @@
+# Office mail: run the backup check every 5 minutes. Persistent: catch up after the machine was off.
+[Unit]
+Description=Office mail backup timer (every 5 minutes)
+
+[Timer]
+OnBootSec=3min
+OnCalendar=*:0/5
+Persistent=true
+
+[Install]
+WantedBy=timers.target

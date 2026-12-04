@@ -1,4 +1,4 @@
-import { Archive, Cloud, FileText, Folder, Inbox, Pencil, Send, ShieldAlert, Trash2, User, Users, UsersRound, type LucideIcon } from 'lucide-react'
+import { Archive, Cloud, DatabaseBackup, FileClock, FileText, Folder, Inbox, Pencil, Send, ShieldAlert, Trash2, User, Users, UsersRound, type LucideIcon } from 'lucide-react'
 import { NavLink, useNavigate } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useAuth } from 'react-oidc-context'
@@ -8,7 +8,7 @@ import { useMailboxes, useStorage } from '../hooks/useMail'
 import { useMailApi } from '../hooks/useMailApi'
 import type { Mailbox } from '../types/mail'
 import { useNotice } from '../hooks/useNotice'
-import { useIsAdmin } from '../hooks/useRoles'
+import { useIsAdmin, useRoles } from '../hooks/useRoles'
 import { folderSlug, label } from '../utils/format'
 
 const ICONS: Record<string, LucideIcon> = { inbox: Inbox, drafts: FileText, sent: Send, archive: Archive, junk: ShieldAlert, trash: Trash2 }
@@ -19,6 +19,9 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const navigate = useNavigate()
   const { clear } = useNotice()
   const isAdmin = useIsAdmin()
+  const roles = useRoles()
+  const canSeeBackups = roles.includes('mail-super-admin') || roles.includes('mail-admin')
+  const canSeeAudit = roles.includes('mail-super-admin') || roles.includes('mail-auditor')
 
   return (
     <nav className="flex h-full w-64 shrink-0 flex-col overflow-y-auto bg-gray-50 p-3 lg:w-56">
@@ -42,9 +45,10 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
         <SharedSection key={a.id} account={a} onNavigate={onNavigate} />
       ))}
 
-      {isAdmin && (
+      {(isAdmin || canSeeAudit) && (
         <>
           <div className="mb-1 mt-5 px-3 text-xs font-medium uppercase tracking-wide text-gray-400">Admin</div>
+          {isAdmin && (<>
           <NavLink to="/admin/staff" onClick={onNavigate} className={wrapLinkClass}>
             <Users size={18} className="mt-0.5 shrink-0" />
             <span className="flex-1 leading-snug">Staff</span>
@@ -58,6 +62,19 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             <span className="flex-1 leading-snug">Quarantine</span>
             <QuarantineBadge />
           </NavLink>
+          {canSeeBackups && (
+            <NavLink to="/admin/backups" onClick={onNavigate} className={wrapLinkClass}>
+              <DatabaseBackup size={18} className="mt-0.5 shrink-0" />
+              <span className="flex-1 leading-snug">Backups</span>
+            </NavLink>
+          )}
+          </>)}
+          {canSeeAudit && (
+            <NavLink to="/admin/audit" onClick={onNavigate} className={wrapLinkClass}>
+              <FileClock size={18} className="mt-0.5 shrink-0" />
+              <span className="flex-1 leading-snug">Audit log</span>
+            </NavLink>
+          )}
         </>
       )}
 

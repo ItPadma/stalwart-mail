@@ -5,6 +5,9 @@ import { downloadExport } from './routes/export.js'
 import { canSend, mtaHook } from './routes/mtahook.js'
 import { heldTypes, quarantine, scanUpload } from './routes/quarantine.js'
 import { cleanup } from './quarantine.js'
+import { checkBackups } from './notifier.js'
+import { backups } from './routes/backups.js'
+import { auditLog } from './routes/audit.js'
 import { shared } from './routes/shared.js'
 import { staff } from './routes/staff.js'
 
@@ -33,6 +36,8 @@ api.get('/mail/held-types', heldTypes)
 api.use('/staff', staff)
 api.use('/shared', shared)
 api.use('/quarantine', quarantine)
+api.use('/backups', backups)
+api.use('/audit', auditLog)
 app.use('/admin-api', api)
 
 // Errors: log the details, send a short message
@@ -44,5 +49,8 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 // Quarantine: delete items older than 30 days, every hour
 setInterval(() => void cleanup(), 3600_000)
 void cleanup()
+
+// Backup notifications: check the server's backup status every minute
+setInterval(() => void checkBackups().catch((e) => console.error('backup notify:', e)), 60_000)
 
 app.listen(cfg.port, () => console.log(`admin-api listening on :${cfg.port}`))

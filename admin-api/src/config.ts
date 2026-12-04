@@ -27,6 +27,7 @@ export const cfg = {
   clamavPort: Number(process.env.CLAMAV_PORT ?? 3310),
   quarantineDir: process.env.QUARANTINE_DIR ?? '/data/quarantine',
   quarantineDays: Number(process.env.QUARANTINE_DAYS ?? 30),
+  backupDir: process.env.BACKUP_DIR ?? '/backup', // infra/backup on the server (settings.json, status.json)
   timeZone: process.env.OFFICE_TIME_ZONE ?? 'Asia/Jakarta', // used in export file names
 }
 
