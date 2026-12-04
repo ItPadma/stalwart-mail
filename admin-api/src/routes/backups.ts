@@ -23,10 +23,12 @@ export type LocationResult = {
   bytesAdded?: number
   repoSize?: number
   snapshotCount?: number
+  keptAs?: string[] // Saved backups limit: latest | daily | weekly | monthly | yearly
+  removed?: boolean // deleted by the Saved backups limit
 }
 export type BackupRun = {
   id: string
-  reason: 'scheduled' | 'nightly' | 'manual'
+  reason: 'scheduled' | 'nightly' | 'weekly' | 'monthly' | 'yearly' | 'manual'
   kind: 'quick' | 'full'
   requestedBy: string
   intervalHours?: number
@@ -52,7 +54,7 @@ const Location = z.object({
   name: z.string().trim().min(1).max(40),
   path: z.string().trim().regex(/^\/[A-Za-z0-9._\-/]+$/, 'Folder must be a full path on the server without spaces, e.g. /mnt/backup-disk/restic-repo'),
   enabled: z.boolean(),
-  use: z.object({ quick: z.boolean(), nightly: z.boolean(), manual: z.boolean() }),
+  use: z.object({ quick: z.boolean(), nightly: z.boolean(), weekly: z.boolean(), monthly: z.boolean(), yearly: z.boolean(), manual: z.boolean() }),
   keep: Keep,
 }).superRefine((l, ctx) => {
   const k = l.keep
@@ -68,8 +70,18 @@ export const Settings = z
     schedule: z.object({
       intervalHours: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(6), z.literal(8), z.literal(12), z.literal(24)]),
       // Night only: 19:00 to 04:59 (keeps the nightly pause out of office hours)
-      nightlyAt: z.string().regex(/^(19|2[0-3]|0[0-4]):[0-5]\d$/, 'The nightly backup must be between 19:00 and 04:30'),
+      nightlyAt: z.string().regex(/^(19|2[0-3]|0[0-4]):[0-5]\d$/, 'The daily backup must be between 19:00 and 04:30'),
       nightlyPause: z.boolean(),
+      // Weekly / monthly / yearly: their own run on their day, at their own (night) time, with their own pause switch
+      weeklyDay: z.number().int().min(1).max(7).default(7), // 1 = Monday ... 7 = Sunday
+      weeklyAt: z.string().regex(/^(19|2[0-3]|0[0-4]):[0-5]\d$/, 'Backup times must be between 19:00 and 04:30').default('03:00'),
+      weeklyPause: z.boolean().default(true),
+      monthlyDay: z.enum(['first', 'last']).default('last'),
+      monthlyAt: z.string().regex(/^(19|2[0-3]|0[0-4]):[0-5]\d$/, 'Backup times must be between 19:00 and 04:30').default('03:30'),
+      monthlyPause: z.boolean().default(true),
+      yearlyDay: z.enum(['jan1', 'dec31']).default('dec31'),
+      yearlyAt: z.string().regex(/^(19|2[0-3]|0[0-4]):[0-5]\d$/, 'Backup times must be between 19:00 and 04:30').default('04:00'),
+      yearlyPause: z.boolean().default(true),
     }),
     locations: z.array(Location).min(1).max(5),
     notify: Notify,
@@ -82,8 +94,8 @@ export const Settings = z
     if (paths.size !== s.locations.length) ctx.addIssue({ code: 'custom', message: 'Two locations use the same folder' })
     const defaults = s.locations.filter((l) => l.isDefault)
     if (defaults.length !== 1) ctx.addIssue({ code: 'custom', message: 'There must be exactly one Default backup location' })
-    else if (!defaults[0].enabled || !defaults[0].use.quick || !defaults[0].use.nightly)
-      ctx.addIssue({ code: 'custom', message: 'The Default backup is always on and always receives every-N-hours and nightly backups' })
+    else if (!defaults[0].enabled || !(['quick', 'nightly', 'weekly', 'monthly', 'yearly'] as const).every((t) => defaults[0].use[t]))
+      ctx.addIssue({ code: 'custom', message: 'The Default backup is always on and always receives periodic, daily, weekly, monthly and yearly backups' })
     if (!s.locations.some((l) => l.enabled && l.use.manual)) ctx.addIssue({ code: 'custom', message: 'At least one switched-on location must receive manual backups' })
   })
 export type BackupSettings = z.infer<typeof Settings>
@@ -110,7 +122,10 @@ export async function readSettings(): Promise<BackupSettings | null> {
   if (raw.location) {
     const k = raw.keep ?? {}
     return {
-      schedule: { intervalHours: raw.intervalHours ?? 4, nightlyAt: raw.nightlyAt ?? '02:00', nightlyPause: raw.nightlyPause ?? true },
+      schedule: {
+        intervalHours: raw.intervalHours ?? 4, nightlyAt: raw.nightlyAt ?? '02:00', nightlyPause: raw.nightlyPause ?? true,
+        weeklyDay: 7, weeklyAt: '03:00', weeklyPause: true, monthlyDay: 'last', monthlyAt: '03:30', monthlyPause: true, yearlyDay: 'dec31', yearlyAt: '04:00', yearlyPause: true,
+      },
       locations: [
         {
           id: 'local',
@@ -118,7 +133,7 @@ export async function readSettings(): Promise<BackupSettings | null> {
           isDefault: true,
           path: raw.location,
           enabled: true,
-          use: { quick: true, nightly: true, manual: true },
+          use: { quick: true, nightly: true, weekly: true, monthly: true, yearly: true, manual: true },
           keep: { interval: k.last ?? 6, daily: k.daily ?? 7, weekly: k.weekly ?? 4, monthly: k.monthly ?? 12, yearly: k.yearly ?? 0 },
         },
       ],
@@ -127,6 +142,17 @@ export async function readSettings(): Promise<BackupSettings | null> {
     }
   }
   const s = raw as BackupSettings
+  const defaults = {
+    weeklyDay: 7, weeklyAt: '03:00', weeklyPause: true,
+    monthlyDay: 'last', monthlyAt: '03:30', monthlyPause: true,
+    yearlyDay: 'dec31', yearlyAt: '04:00', yearlyPause: true,
+  } as const
+  s.schedule = { ...defaults, ...s.schedule } // saved before these options existed
+  for (const l of s.locations ?? []) {
+    // locations saved before the weekly / monthly / yearly runs existed receive them like the daily backup
+    const use = l.use as Partial<typeof l.use>
+    l.use = { ...l.use, weekly: use.weekly ?? !!use.nightly, monthly: use.monthly ?? !!use.nightly, yearly: use.yearly ?? !!use.nightly }
+  }
   if (s.locations?.length && !s.locations.some((l) => l.isDefault)) {
     s.locations[0] = { ...s.locations[0], isDefault: true, name: s.locations[0].name === 'Local disk' ? 'Default backup' : s.locations[0].name }
   }
@@ -134,7 +160,10 @@ export async function readSettings(): Promise<BackupSettings | null> {
 }
 
 // ---------- Audit: every change by name, with a plain sentence ----------
-const USE_LABEL = { quick: 'Periodic', nightly: 'Nightly', manual: 'Manual' } as const
+const USE_LABEL = { quick: 'Periodic', nightly: 'Daily', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly', manual: 'Manual' } as const
+const WEEKDAY = ['', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+const MONTH_DAY = { first: 'first day of the month', last: 'last day of the month' } as const
+const YEAR_DAY = { jan1: '1 January', dec31: '31 December' } as const
 const uses = (l: BackupSettings['locations'][number]) => (Object.keys(USE_LABEL) as (keyof typeof USE_LABEL)[]).filter((k) => l.use[k]).map((k) => USE_LABEL[k]).join(', ')
 const keeps = (k: BackupSettings['locations'][number]['keep']) =>
   `periodic ${k.interval}, daily ${k.daily}, weekly ${k.weekly}, monthly ${k.monthly}, yearly ${k.yearly}`
@@ -144,8 +173,16 @@ export function describeChanges(a: BackupSettings | null, b: BackupSettings): [a
   const sa = a?.schedule
   const sb = b.schedule
   if (!sa || sa.intervalHours !== sb.intervalHours) out.push(['backup.schedule', 'schedule', `Periodic backup every ${sa?.intervalHours ?? '?'} → ${sb.intervalHours} hours`])
-  if (!sa || sa.nightlyAt !== sb.nightlyAt) out.push(['backup.schedule', 'schedule', `Nightly backup at ${sa?.nightlyAt ?? '?'} → ${sb.nightlyAt}`])
-  if (!sa || sa.nightlyPause !== sb.nightlyPause) out.push(['backup.schedule', 'schedule', `Stop mail during the nightly backup: ${sb.nightlyPause ? 'on' : 'off'}`])
+  if (!sa || sa.nightlyAt !== sb.nightlyAt) out.push(['backup.schedule', 'schedule', `Daily backup at ${sa?.nightlyAt ?? '?'} → ${sb.nightlyAt}`])
+  if (!sa || sa.nightlyPause !== sb.nightlyPause) out.push(['backup.schedule', 'schedule', `Stop mail during the daily backup: ${sb.nightlyPause ? 'on' : 'off'}`])
+  const DAY = { weekly: (v: unknown) => WEEKDAY[Number(v ?? 7)], monthly: (v: unknown) => MONTH_DAY[(v ?? 'last') as 'first' | 'last'], yearly: (v: unknown) => YEAR_DAY[(v ?? 'dec31') as 'jan1' | 'dec31'] }
+  for (const t of ['weekly', 'monthly', 'yearly'] as const) {
+    const name = `${t[0].toUpperCase()}${t.slice(1)} backup`
+    if (!sa) continue
+    if (sa[`${t}Day`] !== sb[`${t}Day`]) out.push(['backup.schedule', 'schedule', `${name}: ${DAY[t](sa[`${t}Day`])} → ${DAY[t](sb[`${t}Day`])}`])
+    if (sa[`${t}At`] !== sb[`${t}At`]) out.push(['backup.schedule', 'schedule', `${name} at ${sa[`${t}At`] ?? '?'} → ${sb[`${t}At`]}`])
+    if (sa[`${t}Pause`] !== sb[`${t}Pause`]) out.push(['backup.schedule', 'schedule', `Stop mail during the ${t} backup: ${sb[`${t}Pause`] ? 'on' : 'off'}`])
+  }
   const before = new Map((a?.locations ?? []).map((l) => [l.id, l]))
   for (const l of b.locations) {
     const o = before.get(l.id)
@@ -177,18 +214,37 @@ const forAdmin = (r: BackupRun): BackupRun => ({
   startedAt: r.startedAt,
   endedAt: r.endedAt,
   ok: r.ok,
-  results: r.results?.map((x) => ({ locationId: x.locationId, name: x.name, path: '', ok: x.ok })),
+  results: r.results?.map((x) => ({ locationId: x.locationId, name: x.name, path: '', ok: x.ok, keptAs: x.keptAs, removed: x.removed })),
 })
+
+// Label each backup with what the Saved backups limit keeps it as (from kept.json, written at each cleanup)
+type Kept = Record<string, { at: string; snapshots: Record<string, string[]> }>
+function labelRuns(status: BackupStatus, kept: Kept | null): BackupStatus {
+  if (!kept) return status
+  const label = (r: BackupRun): BackupRun => ({
+    ...r,
+    results: r.results?.map((x) => {
+      const k = kept[x.locationId]
+      if (!x.ok || !x.snapshot || !k) return x
+      const roles = k.snapshots[x.snapshot.slice(0, 8)]
+      if (roles) return { ...x, keptAs: roles }
+      return r.startedAt < k.at ? { ...x, removed: true } : x // made after the last cleanup: not decided yet
+    }),
+  })
+  return { ...status, history: status.history.map(label) }
+}
 
 backups.get('/', requireRole(...VIEW), async (_req, res) => {
   const admin = res.locals.admin as Admin
   const isSuper = admin.roles.includes(ROLES.superAdmin)
-  const [settings, status, pending, checks] = await Promise.all([
+  const [settings, rawStatus, pending, checks, kept] = await Promise.all([
     readSettings(),
     readStatus(),
     readJson<unknown>('run-now.json', null),
     readJson<unknown>('location-check.json', null), // written by the runner: can each folder be used?
+    readJson<Kept | null>('kept.json', null), // which backups the Saved backups limit keeps, and as what
   ])
+  const status = labelRuns(rawStatus, kept)
   res.json({
     settings: isSuper ? settings : settings ? { schedule: settings.schedule } : null,
     status: isSuper ? status : { running: status.running ? forAdmin(status.running) : null, history: status.history.map(forAdmin) },

@@ -40,10 +40,12 @@ export type LocationResult = {
   bytesAdded?: number
   repoSize?: number
   snapshotCount?: number
+  keptAs?: string[] // what the Saved backups limit keeps it as: latest | daily | weekly | monthly | yearly
+  removed?: boolean // deleted by the Saved backups limit
 }
 export type BackupRun = {
   id: string
-  reason: 'scheduled' | 'nightly' | 'manual'
+  reason: 'scheduled' | 'nightly' | 'weekly' | 'monthly' | 'yearly' | 'manual' // nightly = the Daily backup
   kind: 'quick' | 'full'
   requestedBy: string
   intervalHours?: number
@@ -61,11 +63,25 @@ export type BackupLocation = {
   name: string
   path: string
   enabled: boolean
-  use: { quick: boolean; nightly: boolean; manual: boolean }
+  use: { quick: boolean; nightly: boolean; weekly: boolean; monthly: boolean; yearly: boolean; manual: boolean }
   keep: BackupKeep
 }
 export type BackupSettings = {
-  schedule: { intervalHours: number; nightlyAt: string; nightlyPause: boolean }
+  // nightlyAt / nightlyPause = the Daily backup; weekly / monthly / yearly = their own runs (day, time, pause)
+  schedule: {
+    intervalHours: number
+    nightlyAt: string
+    nightlyPause: boolean
+    weeklyDay: number // 1 = Monday ... 7 = Sunday
+    weeklyAt: string
+    weeklyPause: boolean
+    monthlyDay: 'first' | 'last'
+    monthlyAt: string
+    monthlyPause: boolean
+    yearlyDay: 'jan1' | 'dec31'
+    yearlyAt: string
+    yearlyPause: boolean
+  }
   locations: BackupLocation[]
   notify: { report: boolean; alert: boolean }
   composeProject?: string

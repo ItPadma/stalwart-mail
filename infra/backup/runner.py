@@ -7,13 +7,15 @@ whether a backup is due, using settings.json (edited in Admin > Backups):
   - "Back up now" / "Full backup" asked in the admin page -> run it (type: manual)
   - nightly time reached and no nightly backup today         -> nightly (with a short pause if switched on)
   - last successful backup older than the interval            -> quick (no pause)
-Each LOCATION receives only the types ticked for it (quick / nightly / manual) and has its own
+  - weekly / monthly / yearly day and time reached               -> its own run (own time, own pause)
+Each LOCATION receives only the types ticked for it (quick / nightly / weekly / monthly / yearly / manual) and has its own
 "Saved backups limit". Results go to status.json (admin page + notifications) and logs/YYYY-MM-DD.log.
 
 What is saved: both Postgres databases (Stalwart + Keycloak), the Stalwart data and config volumes,
 the admin-api volume (audit log, sender rules, quarantine) and these backup settings. Encrypted by
 restic with RESTIC_PASSWORD from infra/.env.
 """
+import calendar
 import datetime as dt
 import fcntl
 import json
@@ -32,21 +34,29 @@ STATUS = BASE / "status.json"
 RUN_NOW = BASE / "run-now.json"
 LOGS = BASE / "logs"
 CHECK = BASE / "location-check.json"           # folder check per location (shown on the admin page)
+KEPT = BASE / "kept.json"                       # which backups the limit keeps, and as what (History labels)
 CLEANUP = BASE / "cleanup.json"                 # when each location last applied its Saved backups limit
 
 DEFAULT_KEEP = {"interval": 6, "daily": 7, "weekly": 4, "monthly": 12, "yearly": 0}
 DEFAULTS = {
-    "schedule": {"intervalHours": 4, "nightlyAt": "02:00", "nightlyPause": True},
+    # weeklyDay 1-7 (Mon-Sun), monthlyDay first|last, yearlyDay jan1|dec31: which day's daily backup is
+    # kept as the weekly / monthly / yearly one (Saved backups limit)
+    "schedule": {"intervalHours": 4, "nightlyAt": "02:00", "nightlyPause": True,
+                 "weeklyDay": 7, "weeklyAt": "03:00", "weeklyPause": True,
+                 "monthlyDay": "last", "monthlyAt": "03:30", "monthlyPause": True,
+                 "yearlyDay": "dec31", "yearlyAt": "04:00", "yearlyPause": True},
     "locations": [{
         "id": "local", "name": "Default backup", "isDefault": True,
         "path": str(Path.home() / "backups" / "restic-repo"), "enabled": True,
-        "use": {"quick": True, "nightly": True, "manual": True}, "keep": DEFAULT_KEEP,
+        "use": {"quick": True, "nightly": True, "weekly": True, "monthly": True, "yearly": True, "manual": True},
+        "keep": DEFAULT_KEEP,
     }],
     "notify": {"report": True, "alert": True},
     "composeProject": "infra",
 }
 NIGHTLY_WINDOW_HOURS = 4   # a missed nightly backup is only made up within 4 h (never in office hours)
-TYPE_OF = {"scheduled": "quick", "nightly": "nightly", "manual": "manual"}
+TYPE_OF = {"scheduled": "quick", "nightly": "nightly", "weekly": "weekly", "monthly": "monthly", "yearly": "yearly", "manual": "manual"}
+LONG_TERM = ("weekly", "monthly", "yearly")
 
 
 def load_json(path, default):
@@ -78,6 +88,7 @@ def settings():
         }
         save_json(SETTINGS, raw)
     s = {**DEFAULTS, **(raw or {})}
+    s["schedule"] = {**DEFAULTS["schedule"], **s.get("schedule", {})}   # settings saved before a new option existed
     # Exactly one "Default backup": always on, always receives the every-N-hours and nightly backups
     if s["locations"] and not any(l.get("isDefault") for l in s["locations"]):
         first = s["locations"][0]
@@ -86,9 +97,12 @@ def settings():
             first["name"] = "Default backup"
         raw = None   # save the change below
     for l in s["locations"]:
+        use = l.setdefault("use", {})
+        for t in LONG_TERM:                 # locations saved before weekly/monthly/yearly runs existed
+            use.setdefault(t, bool(use.get("nightly")))
         if l.get("isDefault"):
             l["enabled"] = True
-            l["use"] = {**l.get("use", {}), "quick": True, "nightly": True}
+            l["use"] = {**use, "quick": True, "nightly": True, "weekly": True, "monthly": True, "yearly": True}
     if not raw:
         save_json(SETTINGS, s)   # first run (or converted): write it so the admin page shows it
     return s
@@ -132,8 +146,18 @@ def run(cmd, log, env=None, stdout=None, check=True):
     return out
 
 
+def is_day(t, sch, d):
+    """Is d the chosen day for the weekly / monthly / yearly backup?"""
+    if t == "weekly":
+        return d.isoweekday() == int(sch["weeklyDay"])
+    if t == "monthly":
+        return d.day == (1 if sch["monthlyDay"] == "first" else calendar.monthrange(d.year, d.month)[1])
+    return (d.month, d.day) == ((1, 1) if sch["yearlyDay"] == "jan1" else (12, 31))
+
+
 def due(s, status, now):
-    """Returns (reason, kind, requestedBy) or None. reason: scheduled | nightly | manual; kind: quick | full."""
+    """Returns (reason, kind, requestedBy) or None.
+    reason: scheduled | nightly (= Daily) | weekly | monthly | yearly | manual; kind: quick | full (mail paused)."""
     req = load_json(RUN_NOW, None)
     if req:
         RUN_NOW.unlink(missing_ok=True)
@@ -143,6 +167,15 @@ def due(s, status, now):
     if history and not history[0]["ok"] and now - dt.datetime.fromisoformat(history[0]["startedAt"]) < dt.timedelta(minutes=30):
         return None
     sch = s["schedule"]
+    # Weekly / monthly / yearly: their own run on their day, at their time (yearly first if two fall together)
+    for t in ("yearly", "monthly", "weekly"):
+        h, m = map(int, sch[f"{t}At"].split(":"))
+        at = now.replace(hour=h, minute=m, second=0, microsecond=0)
+        if not (at <= now < at + dt.timedelta(hours=NIGHTLY_WINDOW_HOURS)) or not is_day(t, sch, at.date()):
+            continue
+        last = next((x for x in history if x["ok"] and x["reason"] == t), None)
+        if not last or dt.datetime.fromisoformat(last["startedAt"]) < at:
+            return (t, "full" if sch[f"{t}Pause"] else "quick", "schedule")
     h, m = map(int, sch["nightlyAt"].split(":"))
     nightly = now.replace(hour=h, minute=m, second=0, microsecond=0)
     last_nightly = next((x for x in history if x["ok"] and x["reason"] == "nightly"), None)
@@ -183,7 +216,106 @@ def prepare(s, kind, staging, log):
         shutil.copy(SETTINGS, staging / "backup-settings.json")   # restore brings the schedule back too
 
 
-def to_location(loc, reason, kind, staging, env, log):
+def choose_kept(snaps, keep, sched, nightly_only, today=None):
+    """The Saved backups limit. Returns {snapshot id: [roles]}, roles = latest | daily | weekly | monthly | yearly.
+      - Periodic (latest N): the newest N backups of any type
+      - Daily: the daily backup of each of the last N days
+      - Weekly / Monthly / Yearly: the weekly / monthly / yearly backup of each of the last N periods.
+        Missing (failed, server off)? The daily backup of the chosen day instead, else the last one before
+        it in the same period, else the first one after it. A period whose day hasn't come yet is skipped.
+      A location that gets no daily backups uses all its backups. The newest backup is always kept."""
+    today = today or dt.date.today()
+    snaps = sorted(snaps, key=lambda x: x["time"], reverse=True)
+    roles = {}
+    tags = lambda x: x.get("tags") or []
+
+    def add(x, role):
+        roles.setdefault(x["id"], [])
+        if role not in roles[x["id"]]:
+            roles[x["id"]].append(role)
+
+    for x in snaps[:max(1, keep.get("interval", 0))]:
+        add(x, "latest")
+    pool = [x for x in snaps if "nightly" in tags(x)] if nightly_only else snaps
+    day = lambda x: dt.date.fromisoformat(x["time"][:10])   # restic writes local time: [:10] = the local day
+
+    left, last = keep.get("daily", 0), None
+    for x in pool:
+        if left <= 0:
+            break
+        if day(x) != last:
+            add(x, "daily")
+            last, left = day(x), left - 1
+
+    def target(rule, d):
+        if rule == "weekly":
+            return d + dt.timedelta(days=int(sched.get("weeklyDay", 7)) - d.isoweekday())
+        if rule == "monthly":
+            if sched.get("monthlyDay", "last") == "first":
+                return d.replace(day=1)
+            return d.replace(day=calendar.monthrange(d.year, d.month)[1])
+        return d.replace(month=1, day=1) if sched.get("yearlyDay", "dec31") == "jan1" else d.replace(month=12, day=31)
+
+    def key(rule, d):
+        if rule == "weekly":
+            y, w, _ = d.isocalendar()
+            return (y, w)
+        return (d.year, d.month) if rule == "monthly" else d.year
+
+    for rule in LONG_TERM:
+        own = [x for x in snaps if rule in tags(x)]      # the weekly / monthly / yearly runs
+        periods = {}
+        for x in own + pool:
+            periods.setdefault(key(rule, day(x)), {"own": [], "pool": []})
+        for x in own:
+            periods[key(rule, day(x))]["own"].append(x)
+        for x in pool:
+            periods[key(rule, day(x))]["pool"].append(x)
+        left = keep.get(rule, 0)
+        for k in sorted(periods, reverse=True):
+            if left <= 0:
+                break
+            g = periods[k]
+            if g["own"]:
+                pick = g["own"][0]                      # its own run (newest if several)
+            else:
+                group = g["pool"]
+                if not group:
+                    continue
+                t = target(rule, day(group[0]))
+                on = [x for x in group if day(x) == t]
+                before = [x for x in group if day(x) < t]
+                after = [x for x in group if day(x) > t]
+                if on:
+                    pick = on[0]
+                elif t > today:
+                    continue                            # the chosen day is still to come
+                elif before:
+                    pick = before[0]
+                else:
+                    pick = after[-1]
+            add(pick, rule)
+            left -= 1
+    return roles
+
+
+def apply_limit(repo, loc, sched, env, log):
+    """Delete the backups the Saved backups limit doesn't keep, free the space, remember what is kept as what."""
+    snaps = json.loads(run(["restic", "-r", repo, "snapshots", "--json"], log, env=env) or "[]")
+    roles = choose_kept(snaps, loc["keep"], sched, nightly_only=bool(loc.get("use", {}).get("nightly")))
+    drop = [x["id"] for x in snaps if x["id"] not in roles]
+    log(f"saved backups limit: keep {len(roles)}, delete {len(drop)}")
+    for i in range(0, len(drop), 100):   # in batches (command-line length)
+        run(["restic", "-r", repo, "forget", *drop[i:i + 100]], log, env=env)
+    if drop:
+        run(["restic", "-r", repo, "prune"], log, env=env)
+    kept = load_json(KEPT, {})
+    kept[loc["id"]] = {"at": dt.datetime.now().isoformat(timespec="seconds"),
+                       "snapshots": {i[:8]: r for i, r in roles.items()}}
+    save_json(KEPT, kept)
+
+
+def to_location(loc, reason, kind, staging, env, log, sched):
     """One backup set: create it if new, add this backup, apply its Saved backups limit."""
     repo = os.path.expanduser(loc["path"])
     res = {"locationId": loc["id"], "name": loc["name"], "path": loc["path"], "ok": False}
@@ -208,14 +340,8 @@ def to_location(loc, reason, kind, staging, env, log):
         last = cleaned.get(loc["id"])
         daily_due = not loc["use"].get("nightly") and (
             not last or dt.datetime.now() - dt.datetime.fromisoformat(last) > dt.timedelta(hours=20))
-        if reason == "nightly" or kind == "full" or daily_due:
-            k = loc["keep"]
-            args = ["restic", "-r", repo, "forget", "--prune"]
-            for flag, key in (("--keep-last", "interval"), ("--keep-daily", "daily"), ("--keep-weekly", "weekly"),
-                              ("--keep-monthly", "monthly"), ("--keep-yearly", "yearly")):
-                if k.get(key):
-                    args += [flag, str(k[key])]
-            run(args, log, env=env)
+        if reason in ("nightly", *LONG_TERM) or kind == "full" or daily_due:
+            apply_limit(repo, loc, sched, env, log)
             cleaned[loc["id"]] = dt.datetime.now().isoformat(timespec="seconds")
             CLEANUP.write_text(json.dumps(cleaned, indent=2))
             try:
@@ -297,7 +423,7 @@ def main():
         if not env["RESTIC_PASSWORD"]:
             raise RuntimeError("RESTIC_PASSWORD is missing in infra/.env")
         prepare(s, kind, staging, log)
-        entry["results"] = [to_location(l, reason, kind, staging, env, log) for l in targets]
+        entry["results"] = [to_location(l, reason, kind, staging, env, log, s["schedule"]) for l in targets]
         failed = [r for r in entry["results"] if not r["ok"]]
         entry["ok"] = not failed
         if failed:

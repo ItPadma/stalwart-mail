@@ -23,7 +23,10 @@ const TIMES = Array.from({ length: 20 }, (_, i) => {
 })
 const USE: { key: UseKey; label: (h: number) => string }[] = [
   { key: 'quick', label: (h) => `Periodic backup (${h} hours)` },
-  { key: 'nightly', label: () => 'Nightly' },
+  { key: 'nightly', label: () => 'Daily' },
+  { key: 'weekly', label: () => 'Weekly' },
+  { key: 'monthly', label: () => 'Monthly' },
+  { key: 'yearly', label: () => 'Yearly' },
   { key: 'manual', label: () => 'Manual' },
 ]
 // Only the default backup needs at least 1 per row; other locations can use 0 (but not 0 everywhere)
@@ -36,6 +39,15 @@ const KEEP_ROWS: { key: keyof BackupKeep; label: (h: number) => string; unit: st
   { key: 'monthly', label: () => 'Monthly backups', unit: 'months' },
   { key: 'yearly', label: () => 'Yearly backups', unit: 'years' },
 ]
+const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+const MONTH_DAYS: [BackupSettings['schedule']['monthlyDay'], string][] = [['last', 'Last day of the month'], ['first', 'First day of the month']]
+const YEAR_DAYS: [BackupSettings['schedule']['yearlyDay'], string][] = [['dec31', '31 December'], ['jan1', '1 January']]
+const box = 'rounded-xl p-3 ring-1 ring-gray-200'
+const keepDays = (s: BackupSettings['schedule']) =>
+  `${WEEKDAYS.at((s.weeklyDay ?? 7) - 1)} ${s.weeklyAt}, the ${s.monthlyDay === 'first' ? 'first' : 'last'} day of the month ${s.monthlyAt}, ${s.yearlyDay === 'jan1' ? '1 January' : '31 December'} ${s.yearlyAt}`
+const ROLE: Record<string, string> = { latest: 'Latest', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly' }
+const ORDER = ['yearly', 'monthly', 'weekly', 'daily', 'latest']
+const keptRoles = (r: BackupRun) => ORDER.filter((k) => r.results?.some((x) => x.keptAs?.includes(k)))
 const when = (iso?: string) => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '-')
 const size = (b?: number) => (b === undefined ? '-' : b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)} GB` : `${(b / 1024 ** 2).toFixed(1)} MB`)
 const duration = (r: BackupRun) => {
@@ -45,7 +57,11 @@ const duration = (r: BackupRun) => {
 }
 // Each run remembers its interval, so old rows keep their label after the schedule changes
 const typeLabel = (r: BackupRun) =>
-  r.reason === 'manual' ? (r.kind === 'full' ? 'Manual (full)' : 'Manual') : r.reason === 'nightly' ? 'Nightly' : `Periodic (every ${r.intervalHours ?? 4} h)` // runs from before the interval was remembered all used the default 4 hours
+  r.reason === 'manual'
+    ? r.kind === 'full' ? 'Manual (full)' : 'Manual'
+    : r.reason === 'nightly' ? 'Daily'
+    : r.reason === 'scheduled' ? `Periodic (every ${r.intervalHours ?? 4} h)`
+    : `${r.reason[0].toUpperCase()}${r.reason.slice(1)}` // runs from before the interval was remembered all used the default 4 hours
 const field = 'w-full rounded-xl bg-gray-50 px-3 py-2.5 outline-none ring-1 ring-gray-200 focus:bg-white focus:ring-2 focus:ring-brand-200 disabled:text-gray-500'
 const card = 'animate-fade-up rounded-xl bg-white p-4 shadow-sm ring-1 ring-black/5 md:p-5'
 const btnMain = 'inline-flex items-center gap-2 rounded-full bg-brand-800 px-4 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-40'
@@ -195,7 +211,7 @@ export default function AdminBackupsPage() {
                     })()}
                     {isSuper && last && !last.ok && <p className="text-sm text-red-700">{last.error}</p>}
                     <p className="text-sm text-gray-600">
-                      Periodic backup every {h} hours, nightly backup at {settings.schedule.nightlyAt}
+                      Periodic backup every {h} hours, daily backup at {settings.schedule.nightlyAt}, plus weekly, monthly and yearly backups
                       {settings.schedule.nightlyPause ? ' (mail stops briefly)' : ''}
                     </p>
                   </div>
@@ -423,43 +439,120 @@ function ScheduleCard({ settings, busy, onSave }: { settings: BackupSettings; bu
     const n = settings.locations.find((l) => l.isDefault)?.keep.interval ?? 0
     changes.push(`The default backup keeps the latest ${n} periodic backups: that now covers about ${n * draft.intervalHours} hours instead of ${n * a.intervalHours}. Old history rows keep their label.`)
   }
-  if (draft.nightlyAt !== a.nightlyAt) changes.push(`The nightly backup moves to ${draft.nightlyAt}${draft.nightlyPause ? '. Mail stops for up to a few minutes at that time.' : '.'}`)
-  if (a.nightlyPause && !draft.nightlyPause) changes.push('Mail no longer stops during the nightly backup: no break for users, but the copy is slightly less reliable.')
+  if (draft.nightlyAt !== a.nightlyAt) changes.push(`The daily backup moves to ${draft.nightlyAt}${draft.nightlyPause ? '. Mail stops for up to a few minutes at that time.' : '.'}`)
+  if (a.nightlyPause && !draft.nightlyPause) changes.push('Mail no longer stops during the daily backup: no break for users, but the copy is slightly less reliable.')
   if (!a.nightlyPause && draft.nightlyPause) changes.push(`Mail stops for up to a few minutes every night at ${draft.nightlyAt}.`)
+  const dayName = { weekly: (v: number) => WEEKDAYS.at(v - 1), monthly: (v: string) => `the ${v} day of the month`, yearly: (v: string) => (v === 'jan1' ? '1 January' : '31 December') }
+  for (const t of ['weekly', 'monthly', 'yearly'] as const) {
+    const name = `The ${t} backup`
+    if (draft[`${t}Day`] !== a[`${t}Day`]) changes.push(`${name} runs on ${(dayName[t] as (v: unknown) => string)(draft[`${t}Day`])} from now on. Backups already saved stay until they pass the saved backups limit.`)
+    if (draft[`${t}At`] !== a[`${t}At`]) changes.push(`${name} moves to ${draft[`${t}At`]}${draft[`${t}Pause`] ? '. Mail stops for up to a few minutes at that time.' : '.'}`)
+    if (a[`${t}Pause`] && !draft[`${t}Pause`]) changes.push(`Mail no longer stops during the ${t} backup: no break for users, but the copy is slightly less reliable.`)
+    if (!a[`${t}Pause`] && draft[`${t}Pause`]) changes.push(`Mail stops for up to a few minutes during the ${t} backup at ${draft[`${t}At`]}.`)
+  }
 
   return (
     <section className={card}>
       <h2 className="mb-3 font-semibold">Schedule</h2>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <label className="block">
-          <span className="mb-1 block text-sm text-gray-600">Periodic backup every</span>
-          <select className={`${field} cursor-pointer`} value={draft.intervalHours} onChange={(e) => setDraft({ ...draft, intervalHours: Number(e.target.value) })}>
-            {INTERVALS.map((n) => (
-              <option key={n} value={n}>
-                {n} hour{n > 1 ? 's' : ''}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="block">
-          <span className="mb-1 block text-sm text-gray-600">Nightly backup at</span>
-          {/* Own 24-hour list: the browser's time picker follows the computer's AM/PM setting */}
-          <select className={`${field} cursor-pointer`} value={draft.nightlyAt} onChange={(e) => setDraft({ ...draft, nightlyAt: e.target.value })}>
-            {(TIMES.includes(draft.nightlyAt) ? TIMES : [draft.nightlyAt, ...TIMES]).map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <div className="mt-4 flex items-center justify-between gap-4 rounded-xl px-3 py-3 ring-1 ring-gray-100">
-        <div>
-          <div className="font-medium">Stop mail during the nightly backup</div>
-          <div className="text-sm text-gray-500">Up to a few minutes. Gives the most reliable copy.</div>
+      {/* Each backup time in its own box */}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className={box}>
+          <label className="block">
+            <span className="block text-sm font-medium">Periodic backup every</span>
+            <span className="mb-2 block text-xs text-gray-500">All day, mail keeps working</span>
+            <select className={`${field} cursor-pointer`} value={draft.intervalHours} onChange={(e) => setDraft({ ...draft, intervalHours: Number(e.target.value) })}>
+              {INTERVALS.map((n) => (
+                <option key={n} value={n}>
+                  {n} hour{n > 1 ? 's' : ''}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
-        <Switch label="Stop mail during the nightly backup" checked={draft.nightlyPause} onChange={(v) => setDraft({ ...draft, nightlyPause: v })} />
+        <div className={box}>
+          <label className="block">
+            <span className="block text-sm font-medium">Daily backup at</span>
+            <span className="mb-2 block text-xs text-gray-500">Once a night, 19:00 to 04:30</span>
+            {/* Own 24-hour list: the browser's time picker follows the computer's AM/PM setting */}
+            <select className={`${field} cursor-pointer`} value={draft.nightlyAt} onChange={(e) => setDraft({ ...draft, nightlyAt: e.target.value })}>
+              {(TIMES.includes(draft.nightlyAt) ? TIMES : [draft.nightlyAt, ...TIMES]).map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="mt-3 flex items-center justify-between gap-3 border-t border-gray-100 pt-3">
+            <div>
+              <div className="text-sm font-medium">Stop mail during the daily backup</div>
+              <div className="text-xs text-gray-500">Up to a few minutes. Gives the most reliable copy.</div>
+            </div>
+            <Switch label="Stop mail during the daily backup" checked={draft.nightlyPause} onChange={(v) => setDraft({ ...draft, nightlyPause: v })} />
+          </div>
+        </div>
       </div>
+      <div className="mt-3 grid gap-3 sm:grid-cols-3">
+        {(
+          [
+            ['Weekly backup', 'Once a week, at night', 'weekly'],
+            ['Monthly backup', 'Once a month, at night', 'monthly'],
+            ['Yearly backup', 'Once a year, at night', 'yearly'],
+          ] as const
+        ).map(([label, hint, kind]) => (
+          <div key={kind} className={box}>
+            <span className="block text-sm font-medium">{label}</span>
+            <span className="mb-2 block text-xs text-gray-500">{hint}</span>
+            <div className="flex gap-2">
+              {kind === 'weekly' && (
+                <select aria-label="Day of the week" className={`${field} min-w-0 flex-1 cursor-pointer`} value={draft.weeklyDay} onChange={(e) => setDraft({ ...draft, weeklyDay: Number(e.target.value) })}>
+                  {WEEKDAYS.map((d, i) => (
+                    <option key={d} value={i + 1}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {kind === 'monthly' && (
+                <select aria-label="Day of the month" className={`${field} min-w-0 flex-1 cursor-pointer`} value={draft.monthlyDay} onChange={(e) => setDraft({ ...draft, monthlyDay: e.target.value as typeof draft.monthlyDay })}>
+                  {MONTH_DAYS.map(([v, l]) => (
+                    <option key={v} value={v}>
+                      {l}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {kind === 'yearly' && (
+                <select aria-label="Day of the year" className={`${field} min-w-0 flex-1 cursor-pointer`} value={draft.yearlyDay} onChange={(e) => setDraft({ ...draft, yearlyDay: e.target.value as typeof draft.yearlyDay })}>
+                  {YEAR_DAYS.map(([v, l]) => (
+                    <option key={v} value={v}>
+                      {l}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <select
+                aria-label={`${label} time`}
+                className="w-24 shrink-0 cursor-pointer rounded-xl bg-gray-50 px-3 py-2.5 outline-none ring-1 ring-gray-200 focus:bg-white focus:ring-2 focus:ring-brand-200"
+                value={draft[`${kind}At`]}
+                onChange={(e) => setDraft({ ...draft, [`${kind}At`]: e.target.value })}
+              >
+                {(TIMES.includes(draft[`${kind}At`]) ? TIMES : [draft[`${kind}At`], ...TIMES]).map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="mt-3 flex items-center justify-between gap-3 border-t border-gray-100 pt-3">
+              <div className="text-sm">Stop mail during the {kind} backup</div>
+              <Switch label={`Stop mail during the ${kind} backup`} checked={draft[`${kind}Pause`]} onChange={(v) => setDraft({ ...draft, [`${kind}Pause`]: v })} />
+            </div>
+          </div>
+        ))}
+      </div>
+      <p className="mt-2 text-xs text-gray-500">
+        Weekly, monthly and yearly are their own backups, at 19:00 to 04:30. If two fall at the same time, they run one after the other. If one is missing (failed or the server was off), the daily backup of that day is kept instead.
+      </p>
       <div className="mt-4 flex justify-end gap-2">
         {changed && (
           <button className="rounded-full px-4 py-2.5 text-gray-700 hover:bg-gray-100" onClick={() => setDraft(settings.schedule)}>
@@ -480,7 +573,7 @@ const EMPTY: Omit<BackupLocation, 'id'> = {
   name: '',
   path: '',
   enabled: true,
-  use: { quick: false, nightly: true, manual: true },
+  use: { quick: false, nightly: true, weekly: true, monthly: true, yearly: true, manual: true },
   keep: { interval: 1, daily: 7, weekly: 4, monthly: 12, yearly: 0 },
 }
 
@@ -531,7 +624,7 @@ function LocationDialog({
       if (!before.use[u.key] && f.use[u.key]) out.push(`${u.label(h)} backups also go to ${f.name}.`)
     }
     const fewer = KEEP_ROWS.filter((r) => f.keep[r.key] < before.keep[r.key]).map((r) => `${r.label(h)} ${before.keep[r.key]} → ${f.keep[r.key]}`)
-    if (fewer.length) out.push(`Fewer saved backups (${fewer.join(', ')}): older backups beyond the new limit are DELETED FOR GOOD at the next nightly backup.`)
+    if (fewer.length) out.push(`Fewer saved backups (${fewer.join(', ')}): older backups beyond the new limit are DELETED FOR GOOD at the next daily backup.`)
     if (KEEP_ROWS.some((r) => f.keep[r.key] > before.keep[r.key])) out.push('More saved backups: uses more disk space.')
     if (before.name !== f.name) out.push(`Renamed to ${f.name}.`)
     if (!out.length) out.push('No change.')
@@ -552,7 +645,7 @@ function LocationDialog({
           </label>
           <div>
             <span className="block text-sm text-gray-600">Receives these backups</span>
-            {form.isDefault && <span className="mb-1 block text-xs text-amber-700">The default backup always receives periodic and nightly backups.</span>}
+            {form.isDefault && <span className="mb-1 block text-xs text-amber-700">The default backup always receives periodic, daily, weekly, monthly and yearly backups.</span>}
             <div className="mt-1 flex flex-wrap gap-2">
               {USE.map((u) => {
                 const locked = !!form.isDefault && u.key !== 'manual'
@@ -595,6 +688,11 @@ function LocationDialog({
               ))}
             </div>
             <p className="mt-2 text-xs text-gray-600">{keepSummary(form.keep, h)}</p>
+            <p className="mt-1 text-xs text-gray-500">
+              {form.isDefault || form.use.nightly
+                ? `Weekly, monthly and yearly keep their own backups (${keepDays(settings.schedule)}; set in Schedule). If one is missing, the daily backup of that day is kept instead.`
+                : 'This location gets no daily backups, so daily, weekly, monthly and yearly keep the last backup of that period.'}
+            </p>
           </div>
           {err && <p className="text-sm text-red-700">{err}</p>}
           <div className="flex justify-end gap-2">
@@ -602,8 +700,8 @@ function LocationDialog({
               Cancel
             </button>
             <button disabled={!!err} className={btnMain} onClick={() => {
-                // The default backup always keeps every-N-hours + nightly
-                const f = { ...form, name: form.name.trim(), path: form.path.trim(), use: form.isDefault ? { ...form.use, quick: true, nightly: true } : form.use }
+                // The default backup always keeps periodic + daily
+                const f = { ...form, name: form.name.trim(), path: form.path.trim(), use: form.isDefault ? { ...form.use, quick: true, nightly: true, weekly: true, monthly: true, yearly: true } : form.use }
                 onSave(f, changes(f))
               }}>
               Continue
@@ -672,7 +770,7 @@ function ReviewDialog({
 
 // ---------------------------------------------------------------- History
 
-type Filter = 'all' | 'problems' | 'scheduled' | 'nightly' | 'manual'
+type Filter = 'all' | 'problems' | 'scheduled' | 'nightly' | 'weekly' | 'monthly' | 'yearly' | 'manual'
 
 function HistoryCard({ history, hours, isSuper, locations }: { history: BackupRun[]; hours: number; isSuper: boolean; locations: BackupLocation[] }) {
   const [filter, setFilter] = useState<Filter>('all')
@@ -685,7 +783,10 @@ function HistoryCard({ history, hours, isSuper, locations }: { history: BackupRu
     ['all', 'All'],
     ['problems', 'Failed'],
     ['scheduled', 'Periodic'],
-    ['nightly', 'Nightly'],
+    ['nightly', 'Daily'],
+    ['weekly', 'Weekly'],
+    ['monthly', 'Monthly'],
+    ['yearly', 'Yearly'],
     ['manual', 'Manual'],
   ]
   return (
@@ -728,6 +829,17 @@ function HistoryCard({ history, hours, isSuper, locations }: { history: BackupRu
                 ))}
                 {!r.results?.length && !r.ok && <span className="text-xs text-red-700">Failed before copying</span>}
               </span>
+              {keptRoles(r).length > 0 ? (
+                <span className="flex gap-1">
+                  {keptRoles(r).map((k) => (
+                    <span key={k} className="rounded-full bg-brand-50 px-2 py-0.5 text-xs text-brand-900" title="Kept by the saved backups limit">
+                      {ROLE[k]}
+                    </span>
+                  ))}
+                </span>
+              ) : r.results?.length && r.results.every((x) => !x.ok || x.removed) && r.ok ? (
+                <span className="text-xs text-gray-400" title="Deleted by the saved backups limit">Removed</span>
+              ) : null}
               <span className="text-xs text-gray-500">{duration(r)}</span>
             </button>
           ))}
@@ -766,6 +878,11 @@ function RunDialog({ run, isSuper, onClose }: { run: BackupRun | null; isSuper: 
                 <div className="font-medium">
                   {x.ok ? '✓' : '✗'} {x.name}
                 </div>
+                {x.keptAs?.length ? (
+                  <div className="mt-1 text-xs text-brand-900">Kept as: {ORDER.filter((k) => x.keptAs?.includes(k)).map((k) => ROLE[k]).join(', ')}</div>
+                ) : x.removed ? (
+                  <div className="mt-1 text-xs text-gray-500">Removed by the saved backups limit</div>
+                ) : null}
                 {isSuper && (
                   <div className="mt-1 space-y-0.5 text-xs text-gray-600">
                     <div className="font-mono">{x.path}</div>

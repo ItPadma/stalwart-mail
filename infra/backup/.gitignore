@@ -3,6 +3,7 @@ status.json
 settings.json
 run-now.json
 cleanup.json
+kept.json
 location-check.json
 *.tmp
 .lock

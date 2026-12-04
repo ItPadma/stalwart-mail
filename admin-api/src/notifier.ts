@@ -34,7 +34,7 @@ const officeNow = () => {
 }
 
 const size = (b?: number) => (b === undefined ? '-' : b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)} GB` : `${(b / 1024 ** 2).toFixed(1)} MB`)
-const type = (r: BackupRun) => (r.reason === 'manual' ? `manual (${r.kind})` : r.reason === 'nightly' ? 'nightly' : 'periodic')
+const type = (r: BackupRun) => (r.reason === 'manual' ? `manual (${r.kind})` : r.reason === 'nightly' ? 'daily' : r.reason === 'scheduled' ? 'periodic' : r.reason)
 const runLine = (r: BackupRun) =>
   `${r.startedAt.replace('T', ' ')}  ${r.ok ? 'OK    ' : 'FAILED'}  ${type(r)}  ` +
   (r.results ?? []).map((x) => `${x.name}: ${x.ok ? `OK +${size(x.bytesAdded)}` : `FAILED (${x.error ?? ''})`}`).join(' | ') +
@@ -103,7 +103,7 @@ export async function checkBackups() {
       const subject = recent.length === 0 ? 'Backup report: NO backups ran in the last 24 hours' : failed ? `Backup report: ${failed} of ${recent.length} FAILED` : `Backup report: all ${recent.length} backups OK`
       const sizes = settings.locations.map((l) => {
         const last = history.flatMap((h) => h.results ?? []).find((x) => x.locationId === l.id && x.repoSize !== undefined)
-        return `${l.name} (${l.path})${l.enabled ? '' : ' [switched off]'}: ${last ? `${size(last.repoSize)}, ${last.snapshotCount ?? '?'} backups saved` : 'size measured after the next nightly backup'}`
+        return `${l.name} (${l.path})${l.enabled ? '' : ' [switched off]'}: ${last ? `${size(last.repoSize)}, ${last.snapshotCount ?? '?'} backups saved` : 'size measured after the next daily backup'}`
       })
       await send(
         subject,
