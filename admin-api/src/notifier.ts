@@ -34,7 +34,9 @@ const officeNow = () => {
 }
 
 const size = (b?: number) => (b === undefined ? '-' : b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)} GB` : `${(b / 1024 ** 2).toFixed(1)} MB`)
-const type = (r: BackupRun) => (r.reason === 'manual' ? `manual (${r.kind})` : r.reason === 'nightly' ? 'daily' : r.reason === 'scheduled' ? 'periodic' : r.reason)
+const planName = (p: string) => (p === 'nightly' ? 'daily' : p === 'scheduled' ? 'periodic' : p)
+// "weekly + daily + periodic" when plans set for the same time ran as one backup
+const type = (r: BackupRun) => (r.reason === 'manual' ? `manual (${r.kind})` : (r.covers?.length ? r.covers : [r.reason]).map(planName).join(' + '))
 const runLine = (r: BackupRun) =>
   `${r.startedAt.replace('T', ' ')}  ${r.ok ? 'OK    ' : 'FAILED'}  ${type(r)}  ` +
   (r.results ?? []).map((x) => `${x.name}: ${x.ok ? `OK +${size(x.bytesAdded)}` : `FAILED (${x.error ?? ''})`}`).join(' | ') +

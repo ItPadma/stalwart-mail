@@ -29,6 +29,7 @@ export type LocationResult = {
 export type BackupRun = {
   id: string
   reason: 'scheduled' | 'nightly' | 'weekly' | 'monthly' | 'yearly' | 'manual'
+  covers?: string[] // plans set for the same time that this one backup counts for
   kind: 'quick' | 'full'
   requestedBy: string
   intervalHours?: number
@@ -208,6 +209,7 @@ export function describeChanges(a: BackupSettings | null, b: BackupSettings): [a
 const forAdmin = (r: BackupRun): BackupRun => ({
   id: r.id,
   reason: r.reason,
+  covers: r.covers,
   kind: r.kind,
   requestedBy: r.requestedBy,
   intervalHours: r.intervalHours,

@@ -32,7 +32,8 @@ export default function Dialog({ open, title, onClose, children }: { open: boole
             <X size={18} />
           </button>
         </div>
-        <div className="min-h-0 overflow-y-auto">{children}</div>
+        {/* a little room on every side so borders and focus rings at the edge are not cut off by the scroll area */}
+        <div className="-mx-2 -my-1 min-h-0 overflow-y-auto px-2 py-1">{children}</div>
       </div>
     </div>,
     document.body,

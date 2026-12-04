@@ -46,6 +46,7 @@ export type LocationResult = {
 export type BackupRun = {
   id: string
   reason: 'scheduled' | 'nightly' | 'weekly' | 'monthly' | 'yearly' | 'manual' // nightly = the Daily backup
+  covers?: string[] // plans set for the same time that this one backup counts for
   kind: 'quick' | 'full'
   requestedBy: string
   intervalHours?: number

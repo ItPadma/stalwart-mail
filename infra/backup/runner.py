@@ -57,6 +57,7 @@ DEFAULTS = {
 NIGHTLY_WINDOW_HOURS = 4   # a missed nightly backup is only made up within 4 h (never in office hours)
 TYPE_OF = {"scheduled": "quick", "nightly": "nightly", "weekly": "weekly", "monthly": "monthly", "yearly": "yearly", "manual": "manual"}
 LONG_TERM = ("weekly", "monthly", "yearly")
+ORDER = ["yearly", "monthly", "weekly", "nightly", "scheduled", "manual"]   # which plan leads when two are due
 
 
 def load_json(path, default):
@@ -146,6 +147,13 @@ def run(cmd, log, env=None, stdout=None, check=True):
     return out
 
 
+def periodic_slot(sch, now):
+    """Start of the current periodic slot: midnight + a whole number of intervals."""
+    step = int(sch["intervalHours"])
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight + dt.timedelta(hours=(now.hour // step) * step)
+
+
 def is_day(t, sch, d):
     """Is d the chosen day for the weekly / monthly / yearly backup?"""
     if t == "weekly":
@@ -156,36 +164,47 @@ def is_day(t, sch, d):
 
 
 def due(s, status, now):
-    """Returns (reason, kind, requestedBy) or None.
+    """Returns (reason, kind, requestedBy, covers) or None. covers = every plan this one backup counts for.
     reason: scheduled | nightly (= Daily) | weekly | monthly | yearly | manual; kind: quick | full (mail paused)."""
     req = load_json(RUN_NOW, None)
     if req:
         RUN_NOW.unlink(missing_ok=True)
-        return ("manual", "full" if req.get("kind") == "full" else "quick", req.get("requestedBy", "admin page"))
+        return ("manual", "full" if req.get("kind") == "full" else "quick", req.get("requestedBy", "admin page"), ["manual"])
     history = status.get("history", [])
     # After a failure, wait 30 minutes before trying again (no pause/alert storm every 5 minutes)
     if history and not history[0]["ok"] and now - dt.datetime.fromisoformat(history[0]["startedAt"]) < dt.timedelta(minutes=30):
         return None
     sch = s["schedule"]
-    # Weekly / monthly / yearly: their own run on their day, at their time (yearly first if two fall together)
+    covers = lambda x: x.get("covers") or [x["reason"]]       # runs from before "covers" existed
+    done = lambda t, at: any(x["ok"] and t in covers(x) and dt.datetime.fromisoformat(x["startedAt"]) >= at for x in history)
+    window = dt.timedelta(hours=NIGHTLY_WINDOW_HOURS)
+
+    # Every plan that is due now, with the time it was planned for
+    plans = []
     for t in ("yearly", "monthly", "weekly"):
         h, m = map(int, sch[f"{t}At"].split(":"))
         at = now.replace(hour=h, minute=m, second=0, microsecond=0)
-        if not (at <= now < at + dt.timedelta(hours=NIGHTLY_WINDOW_HOURS)) or not is_day(t, sch, at.date()):
-            continue
-        last = next((x for x in history if x["ok"] and x["reason"] == t), None)
-        if not last or dt.datetime.fromisoformat(last["startedAt"]) < at:
-            return (t, "full" if sch[f"{t}Pause"] else "quick", "schedule")
+        if at <= now < at + window and is_day(t, sch, at.date()) and not done(t, at):
+            plans.append((t, at, sch[f"{t}Pause"]))
     h, m = map(int, sch["nightlyAt"].split(":"))
-    nightly = now.replace(hour=h, minute=m, second=0, microsecond=0)
-    last_nightly = next((x for x in history if x["ok"] and x["reason"] == "nightly"), None)
-    if nightly <= now < nightly + dt.timedelta(hours=NIGHTLY_WINDOW_HOURS):
-        if not last_nightly or dt.datetime.fromisoformat(last_nightly["startedAt"]) < nightly:
-            return ("nightly", "full" if sch["nightlyPause"] else "quick", "schedule")
-    last_ok = next((x for x in history if x["ok"]), None)
-    if not last_ok or now - dt.datetime.fromisoformat(last_ok["startedAt"]) >= dt.timedelta(hours=sch["intervalHours"], minutes=-5):
-        return ("scheduled", "quick", "schedule")
-    return None
+    at = now.replace(hour=h, minute=m, second=0, microsecond=0)
+    if at <= now < at + window and not done("nightly", at):
+        plans.append(("nightly", at, sch["nightlyPause"]))
+    # Periodic: fixed clock times from midnight (every 4 h = 00:00, 04:00, 08:00 ...); a manual
+    # backup never counts for it (Back up now doesn't shift the schedule)
+    slot = periodic_slot(sch, now)
+    if not done("scheduled", slot):
+        plans.append(("scheduled", slot, False))
+    if not plans:
+        return None
+
+    # The biggest one runs first (yearly > monthly > weekly > daily > periodic). Plans set for EXACTLY
+    # the same time are one backup that counts for all of them; 03:00 and 03:30 are two backups.
+    plans.sort(key=lambda p: ORDER.index(p[0]))
+    reason, at, _ = plans[0]
+    same = [p for p in plans if p[1] == at]
+    kind = "full" if any(p[2] for p in same) else "quick"   # mail pauses if any of them asks for it
+    return (reason, kind, "schedule", [p[0] for p in same])
 
 
 def prepare(s, kind, staging, log):
@@ -315,7 +334,7 @@ def apply_limit(repo, loc, sched, env, log):
     save_json(KEPT, kept)
 
 
-def to_location(loc, reason, kind, staging, env, log, sched):
+def to_location(loc, reasons, kind, staging, env, log, sched):
     """One backup set: create it if new, add this backup, apply its Saved backups limit."""
     repo = os.path.expanduser(loc["path"])
     res = {"locationId": loc["id"], "name": loc["name"], "path": loc["path"], "ok": False}
@@ -328,7 +347,8 @@ def to_location(loc, reason, kind, staging, env, log, sched):
         except RuntimeError:
             log(f"no backup set at {repo} yet: creating it")
             run(["restic", "-r", repo, "init"], log, env=env)
-        out = run(["restic", "-r", repo, "backup", str(staging), "--tag", reason, "--tag", kind, "--json", "--quiet"], log, env=env)
+        tags = [x for r in reasons for x in ("--tag", r)]
+        out = run(["restic", "-r", repo, "backup", str(staging), *tags, "--tag", kind, "--json", "--quiet"], log, env=env)
         summary = next((json.loads(l) for l in out.splitlines() if '"summary"' in l), {})
         res.update(snapshot=summary.get("snapshot_id", "")[:8], bytesAdded=summary.get("data_added", 0))
         # Apply the Saved backups limit: after nightly/full backups, or, for a location that
@@ -340,7 +360,7 @@ def to_location(loc, reason, kind, staging, env, log, sched):
         last = cleaned.get(loc["id"])
         daily_due = not loc["use"].get("nightly") and (
             not last or dt.datetime.now() - dt.datetime.fromisoformat(last) > dt.timedelta(hours=20))
-        if reason in ("nightly", *LONG_TERM) or kind == "full" or daily_due:
+        if any(r in ("nightly", *LONG_TERM) for r in reasons) or kind == "full" or daily_due:
             apply_limit(repo, loc, sched, env, log)
             cleaned[loc["id"]] = dt.datetime.now().isoformat(timespec="seconds")
             CLEANUP.write_text(json.dumps(cleaned, indent=2))
@@ -405,16 +425,18 @@ def main():
     decision = due(s, status, now)
     if not decision:
         return
-    reason, kind, by = decision
+    reason, kind, by, covers = decision
     log = Log()
+    types = [TYPE_OF[c] for c in covers]
     t = TYPE_OF[reason]
-    targets = [l for l in s["locations"] if l.get("enabled") and l.get("use", {}).get(t)]
-    entry = {"id": uuid.uuid4().hex[:12], "reason": reason, "kind": kind, "requestedBy": by,
+    # Every location that receives at least one of the plans this backup counts for
+    targets = [l for l in s["locations"] if l.get("enabled") and any(l.get("use", {}).get(x) for x in types)]
+    entry = {"id": uuid.uuid4().hex[:12], "reason": reason, "kind": kind, "requestedBy": by, "covers": covers,
              "intervalHours": s["schedule"]["intervalHours"],   # history keeps the interval it ran with
              "startedAt": now.isoformat(timespec="seconds"), "ok": False, "results": []}
     status["running"] = entry
     save_json(STATUS, status)
-    log(f"=== backup start: {reason} / {kind} -> {', '.join(l['name'] for l in targets) or 'no location'}")
+    log(f"=== backup start: {' + '.join(covers)} / {kind} -> {', '.join(l['name'] for l in targets) or 'no location'}")
     staging = Path.home() / "backups" / "staging"
     try:
         if not targets:
@@ -423,7 +445,9 @@ def main():
         if not env["RESTIC_PASSWORD"]:
             raise RuntimeError("RESTIC_PASSWORD is missing in infra/.env")
         prepare(s, kind, staging, log)
-        entry["results"] = [to_location(l, reason, kind, staging, env, log, s["schedule"]) for l in targets]
+        # each location's backup is tagged with the plans it receives (a daily-only location gets only "nightly")
+        entry["results"] = [to_location(l, [c for c in covers if l["use"].get(TYPE_OF[c])], kind, staging, env, log, s["schedule"])
+                            for l in targets]
         failed = [r for r in entry["results"] if not r["ok"]]
         entry["ok"] = not failed
         if failed:
