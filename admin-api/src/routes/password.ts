@@ -18,7 +18,7 @@ const self = (username: string): Admin => ({ id: 'self', email: `${username}@${c
 password.post('/forgot', async (req, res) => {
   const body = z.object({ login: z.string().trim().min(1).max(120) }).safeParse(req.body)
   if (!body.success) return res.status(400).json({ error: 'Type your username or work email address.' })
-  if (!allow(`forgot-ip:${ip(req)}`, 5, 3600_000)) return res.status(429).json({ error: 'Too many requests from this device. Try again in an hour.' })
+  if (!allow(`forgot-ip:${ip(req)}`, 30, 3600_000)) return res.status(429).json({ error: 'Too many requests from this device. Try again in an hour.' })
 
   const u = await userByLogin(body.data.login).catch(() => null)
   if (!u?.id) return res.json({ status: 'not-found' })
