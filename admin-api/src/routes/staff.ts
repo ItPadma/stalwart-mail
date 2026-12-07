@@ -5,16 +5,26 @@ import { EMAIL, isLocked, mask, recoveryOf, setRecoveryEmail, unlock } from '../
 import { requireRole, type Admin } from '../auth.js'
 import { cfg, ROLES } from '../config.js'
 import { kc } from '../keycloak.js'
-import { createUser, folders, listAccounts, updateAccount, type StalwartAccount } from '../stalwart.js'
+import { createUser, folders, listAccounts, destroyAppPasswords, listAppPasswords, removeAllAppPasswords, updateAccount, type StalwartAccount } from '../stalwart.js'
 import { createExportLink } from './export.js'
 import { tempPassword, usernameFrom } from '../util.js'
 
 export const staff = Router()
 const GB = 1024 * 1024 * 1024
 const LEFT_PREFIX = 'left-' // a deactivated person's mailbox is renamed to left-<username>: kept, but the address no longer receives mail
-const ADMIN_ROLES: string[] = Object.values(ROLES)
 
 const ADMINS = [ROLES.superAdmin, ROLES.admin]
+
+// Who may manage whom: Staff (0) -> Helpdesk, Monitoring, Auditor (1) -> Admin (2) -> Super admin (3).
+// You manage only people BELOW your level; a super admin may also manage another super admin
+// (nobody is above them, e.g. a forgotten password). Nobody acts on their own account.
+export function levelOf(roles: readonly string[]) {
+  if (roles.includes(ROLES.superAdmin)) return 3
+  if (roles.includes(ROLES.admin)) return 2
+  if (roles.includes(ROLES.helpdesk) || roles.includes(ROLES.monitoring) || roles.includes(ROLES.auditor)) return 1
+  return 0
+}
+const canManage = (actor: number, target: number) => actor > target || (actor === 3 && target === 3)
 const HELPDESK_UP = [ROLES.superAdmin, ROLES.admin, ROLES.helpdesk]
 
 type Status = 'active' | 'disabled' | 'left'
@@ -30,18 +40,29 @@ function mailboxOf(username: string, accounts: StalwartAccount[]) {
 staff.get('/', requireRole(...HELPDESK_UP), async (req, res) => {
   const search = typeof req.query.search === 'string' ? req.query.search.trim() : ''
   const client = await kc()
-  const [users, accounts, supers, admins] = await Promise.all([
+  const withRole = (name: string) => client.roles.findUsersWithRole({ name, max: 500 }).catch(() => [])
+  const [users, accounts, supers, admins, helpdesk, monitoring, auditors] = await Promise.all([
     client.users.find({ max: 500, briefRepresentation: false, ...(search ? { search } : {}) }), // full: includes the recovery email
     listAccounts(),
-    client.roles.findUsersWithRole({ name: ROLES.superAdmin, max: 500 }).catch(() => []),
-    client.roles.findUsersWithRole({ name: ROLES.admin, max: 500 }).catch(() => []),
+    withRole(ROLES.superAdmin),
+    withRole(ROLES.admin),
+    withRole(ROLES.helpdesk),
+    withRole(ROLES.monitoring),
+    withRole(ROLES.auditor),
   ])
   const adminIds = new Set([...supers, ...admins].map((u) => u.id)) // admins may always send to group accounts
+  const ids = (list: { id?: string }[]) => new Set(list.map((u) => u.id))
+  const [superIds, adminOnlyIds, level1Ids] = [ids(supers), ids(admins), ids([...helpdesk, ...monitoring, ...auditors])]
+  const me = res.locals.admin as Admin
+  const myLevel = levelOf(me.roles)
+  const levelOfId = (id?: string) => (superIds.has(id) ? 3 : adminOnlyIds.has(id) ? 2 : level1Ids.has(id) ? 1 : 0)
   const locked = await lockedIds(users.map((u) => u.id!).filter(Boolean))
 
   res.json(
     users
       .filter((u) => u.username && !u.username.startsWith('service-account-'))
+      // only people you may manage (below your level), plus yourself: higher roles stay hidden, details included
+      .filter((u) => u.id === me.id || canManage(myLevel, levelOfId(u.id)))
       .map((u) => {
         const { active, left } = mailboxOf(u.username!, accounts)
         const box = active ?? left
@@ -55,6 +76,7 @@ staff.get('/', requireRole(...HELPDESK_UP), async (req, res) => {
           enabled: u.enabled ?? false,
           status,
           isAdmin: adminIds.has(u.id),
+          level: levelOfId(u.id), // 0 staff, 1 helpdesk/monitoring/auditor, 2 admin, 3 super admin
           locked: locked.has(u.id!), // too many wrong passwords: Keycloak blocks sign-in for a while
           recoveryEmail: recoveryOf(u),
           createdAt: u.createdTimestamp ?? null,
@@ -153,8 +175,8 @@ async function loadTarget(rawId: string | string[], res: Response) {
     return null
   }
   const roles = (await client.users.listRealmRoleMappings({ id })).map((r) => r.name ?? '')
-  if (roles.some((r) => ADMIN_ROLES.includes(r)) && !admin.roles.includes(ROLES.superAdmin)) {
-    res.status(403).json({ error: 'Only a super admin can change an admin account.' })
+  if (!canManage(levelOf(admin.roles), levelOf(roles))) {
+    res.status(403).json({ error: "You can't change this account: it has the same or a higher role than yours." })
     return null
   }
   return { client, user, email, username: user.username, admin }
@@ -188,6 +210,52 @@ staff.post('/:id/unlock', requireRole(...HELPDESK_UP), async (req, res) => {
   res.json({ ok: true })
 })
 
+// App passwords of a person (phones, Outlook): see them, or remove them all (lost phone)
+staff.get('/:id/app-passwords', requireRole(...HELPDESK_UP), async (req, res) => {
+  const t = await loadTarget(req.params.id, res)
+  if (!t) return
+  const { active } = mailboxOf(t.username, await listAccounts())
+  res.json({ list: active ? await listAppPasswords(active.id) : [] })
+})
+
+staff.delete('/:id/app-passwords', requireRole(...HELPDESK_UP), async (req, res) => {
+  const t = await loadTarget(req.params.id, res)
+  if (!t) return
+  const { active } = mailboxOf(t.username, await listAccounts())
+  if (!active) return res.json({ removed: 0 })
+  try {
+    const removed = await removeAllAppPasswords(active.id)
+    await audit(t.admin, 'staff.appPasswords.remove', t.email, 'ok', `Removed all app passwords (${removed})`)
+    res.json({ removed })
+  } catch (e) {
+    await audit(t.admin, 'staff.appPasswords.remove', t.email, 'failed', String(e))
+    throw e
+  }
+})
+
+staff.delete('/:id/app-passwords/:appId', requireRole(...HELPDESK_UP), async (req, res) => {
+  const t = await loadTarget(req.params.id, res)
+  if (!t) return
+  const { active } = mailboxOf(t.username, await listAccounts())
+  const found = active ? (await listAppPasswords(active.id)).find((p) => p.id === req.params.appId) : undefined
+  if (!active || !found) return res.status(404).json({ error: 'That app password is already gone.' })
+  await destroyAppPasswords(active.id, [found.id])
+  await audit(t.admin, 'staff.appPassword.remove', t.email, 'ok', `Removed app password "${found.description}"`)
+  res.json({ ok: true })
+})
+
+// Suspend / deactivate: Keycloak can't stop app passwords, so they are removed too. Never blocks the action itself.
+async function dropAppPasswords(username: string) {
+  try {
+    const { active } = mailboxOf(username, await listAccounts())
+    if (!active) return ''
+    const n = await removeAllAppPasswords(active.id)
+    return n ? `; ${n} app password${n === 1 ? '' : 's'} removed` : ''
+  } catch (e) {
+    return `; app passwords NOT removed: ${e instanceof Error ? e.message : String(e)}`
+  }
+}
+
 // Set or remove someone's recovery email (personal address for "Forgot password")
 staff.put('/:id/recovery-email', requireRole(...ADMINS), async (req, res) => {
   const body = z.object({ email: z.string().trim().toLowerCase().max(200).nullable() }).safeParse(req.body)
@@ -217,7 +285,8 @@ for (const action of ['disable', 'enable'] as const) {
       await audit(t.admin, `staff.${action}`, t.email, 'failed', String(e))
       throw e
     }
-    await audit(t.admin, `staff.${action}`, t.email, 'ok')
+    const extra = action === 'disable' ? await dropAppPasswords(t.username) : ''
+    await audit(t.admin, `staff.${action}`, t.email, 'ok', extra.replace(/^; /, ''))
     res.json({ ok: true })
   })
 }
@@ -256,15 +325,17 @@ staff.post('/:id/leaver', requireRole(...ADMINS), async (req, res) => {
   if (!t) return
   const { active, left } = mailboxOf(t.username, await listAccounts())
   if (left && !active) return res.status(409).json({ error: `${t.username} is already deactivated` })
+  let extra = ''
   try {
     await t.client.users.update({ id: t.user.id! }, { enabled: false })
     await t.client.users.logout({ id: t.user.id! })
+    extra = await dropAppPasswords(t.username) // before the rename (it looks the mailbox up by username)
     if (active) await updateAccount(active.id, { name: LEFT_PREFIX + t.username })
   } catch (e) {
     await audit(t.admin, 'staff.leaver', t.email, 'failed', String(e))
     throw e
   }
-  await audit(t.admin, 'staff.leaver', t.email, 'ok', active ? `mailbox kept as ${LEFT_PREFIX}${t.username}` : 'no mailbox')
+  await audit(t.admin, 'staff.leaver', t.email, 'ok', (active ? `mailbox kept as ${LEFT_PREFIX}${t.username}` : 'no mailbox') + extra)
   res.json({ ok: true })
 })
 

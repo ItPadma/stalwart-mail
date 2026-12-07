@@ -8,6 +8,7 @@ export type StaffMember = {
   enabled: boolean
   status: 'active' | 'disabled' | 'left'
   isAdmin?: boolean // admin or super admin
+  level?: number // 0 staff, 1 helpdesk/monitoring/auditor, 2 admin, 3 super admin
   createdAt: number | null
   mailbox: { id: string; quotaBytes: number | null; usedBytes: number } | null
   locked?: boolean // too many wrong passwords: sign-in blocked for a while
@@ -206,6 +207,14 @@ export const adminApi = {
   unlockStaff: (token: string, id: string) => request<{ ok: true }>(token, `/staff/${id}/unlock`, { method: 'POST' }),
   setStaffRecoveryEmail: (token: string, id: string, email: string | null) =>
     request<{ ok: true }>(token, `/staff/${id}/recovery-email`, { method: 'PUT', body: JSON.stringify({ email }) }),
+  myAppPasswords: (token: string) => request<MyAppPasswords>(token, '/account/app-passwords'),
+  createAppPassword: (token: string, name: string) =>
+    request<{ id: string; name: string; secret: string }>(token, '/account/app-passwords', { method: 'POST', body: JSON.stringify({ name }) }),
+  deleteAppPassword: (token: string, id: string) => request<{ ok: true }>(token, `/account/app-passwords/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  staffAppPasswords: (token: string, id: string) => request<{ list: AppPassword[] }>(token, `/staff/${id}/app-passwords`),
+  removeStaffAppPassword: (token: string, id: string, appId: string) =>
+    request<{ ok: true }>(token, `/staff/${id}/app-passwords/${encodeURIComponent(appId)}`, { method: 'DELETE' }),
+  removeStaffAppPasswords: (token: string, id: string) => request<{ removed: number }>(token, `/staff/${id}/app-passwords`, { method: 'DELETE' }),
   mySecurity: (token: string) => request<{ recoveryEmail: string | null }>(token, '/account/security'),
   sendRecoveryCode: (token: string, email: string) => request<{ ok: true; sentTo: string }>(token, '/account/recovery-email', { method: 'POST', body: JSON.stringify({ email }) }),
   verifyRecoveryCode: (token: string, code: string) =>
@@ -246,6 +255,14 @@ export const adminApi = {
     request<{ ok: true }>(token, `/staff/${id}/quota`, { method: 'PATCH', body: JSON.stringify({ quotaGB }) }),
 }
 
+
+// App passwords (phones, Outlook): Stalwart makes the secret, shown once
+export type AppPassword = { id: string; description: string; createdAt?: string | null; expiresAt?: string | null }
+export type MyAppPasswords = {
+  list: AppPassword[]
+  max: number
+  setup: { username: string; server: string; imap: { port: number; security: string }; smtp: { port: number; security: string } }
+}
 
 // Forgot password: these work without signing in
 async function publicRequest<T>(path: string, init?: RequestInit): Promise<T> {

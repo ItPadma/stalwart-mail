@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { audit } from '../audit.js'
 import type { Admin } from '../auth.js'
 import { cfg } from '../config.js'
+import { createAppPassword, destroyAppPasswords, listAppPasswords, MAX_APP_PASSWORDS, userAccountId } from '../stalwart.js'
 import { allow, checkCode, dropCode, EMAIL, mask, newCode, recoveryOf, sendSystemMail, setRecoveryEmail, userById } from '../security.js'
 
 // Settings › Account security, for every signed-in person (their own account only):
@@ -10,6 +11,9 @@ import { allow, checkCode, dropCode, EMAIL, mask, newCode, recoveryOf, sendSyste
 //   POST   /account/recovery-email { email } -> 6-digit code sent to that address
 //   POST   /account/recovery-email/verify { code } -> saved
 //   DELETE /account/recovery-email          -> removed
+//   GET    /account/app-passwords           -> list + setup info (server, ports, username)
+//   POST   /account/app-passwords { name }  -> new app password, the secret is shown once
+//   DELETE /account/app-passwords/:id       -> removed
 export const account = Router()
 const me = (res: { locals: Record<string, unknown> }) => res.locals.admin as Admin
 
@@ -55,5 +59,47 @@ account.post('/recovery-email/verify', async (req, res) => {
 account.delete('/recovery-email', async (_req, res) => {
   await setRecoveryEmail(me(res).id, null)
   await audit(me(res), 'account.recoveryEmail.remove', me(res).email, 'ok', 'Removed their recovery email')
+  res.json({ ok: true })
+})
+
+// ---------------------------------------------------------------- app passwords (phones, Outlook)
+const myMailbox = async (res: { locals: Record<string, unknown> }) => {
+  const id = await userAccountId(me(res).email.split('@')[0])
+  if (!id) throw Object.assign(new Error('You have no mailbox yet, so app passwords are not available.'), { status: 409 })
+  return id
+}
+
+account.get('/app-passwords', async (_req, res) => {
+  const list = await listAppPasswords(await myMailbox(res))
+  res.json({
+    list,
+    max: MAX_APP_PASSWORDS,
+    setup: { username: me(res).email, server: cfg.mailHost, imap: { port: 993, security: 'SSL/TLS' }, smtp: { port: 465, security: 'SSL/TLS' } },
+  })
+})
+
+account.post('/app-passwords', async (req, res) => {
+  const body = z.object({ name: z.string().trim().min(1).max(60) }).safeParse(req.body)
+  if (!body.success) return res.status(400).json({ error: 'Give it a name, e.g. "My phone" (up to 60 characters).' })
+  if (!allow(`app-pw:${me(res).id}`, 10, 3600_000)) return res.status(429).json({ error: 'Too many app passwords made this hour. Try again later.' })
+  const box = await myMailbox(res)
+  if ((await listAppPasswords(box)).length >= MAX_APP_PASSWORDS)
+    return res.status(409).json({ error: `You already have ${MAX_APP_PASSWORDS} app passwords. Delete one you no longer use first.` })
+  try {
+    const made = await createAppPassword(box, body.data.name)
+    await audit(me(res), 'account.appPassword.create', me(res).email, 'ok', `Created app password "${body.data.name}"`)
+    res.json({ id: made.id, name: body.data.name, secret: made.secret })
+  } catch (e) {
+    await audit(me(res), 'account.appPassword.create', me(res).email, 'failed', String(e))
+    res.status(502).json({ error: e instanceof Error ? e.message : String(e) })
+  }
+})
+
+account.delete('/app-passwords/:id', async (req, res) => {
+  const box = await myMailbox(res)
+  const found = (await listAppPasswords(box)).find((p) => p.id === req.params.id)
+  if (!found) return res.status(404).json({ error: 'That app password is already gone.' })
+  await destroyAppPasswords(box, [found.id])
+  await audit(me(res), 'account.appPassword.remove', me(res).email, 'ok', `Removed app password "${found.description}"`)
   res.json({ ok: true })
 })

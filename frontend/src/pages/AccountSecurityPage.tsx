@@ -4,11 +4,12 @@ import { useRef, useState, type FormEvent } from 'react'
 import { useAuth } from 'react-oidc-context'
 import { adminApi } from '../api/admin'
 import AppLayout from '../components/AppLayout'
+import AppPasswordsCard from '../components/AppPasswordsCard'
 import { OWN_DOMAIN } from '../config'
 import { useConfirm } from '../hooks/useConfirm'
 import { useNotice } from '../hooks/useNotice'
 
-// Account & security, for everyone: change password, recovery email (for "Forgot password").
+// Account & security, for everyone: change password, recovery email (for "Forgot password"), app passwords (phones, Outlook).
 const card = 'rounded-xl bg-white p-5 shadow-sm ring-1 ring-black/5'
 const field = 'w-full rounded-xl bg-gray-50 px-3 py-2.5 outline-none ring-1 ring-gray-200 focus:bg-white focus:ring-2 focus:ring-brand-200'
 const primary = 'rounded-full bg-brand-800 px-5 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-40'
@@ -162,6 +163,8 @@ export default function AccountSecurityPage() {
               </form>
             )}
           </section>
+
+          <AppPasswordsCard getToken={() => token.current} />
         </div>
       </article>
     </AppLayout>

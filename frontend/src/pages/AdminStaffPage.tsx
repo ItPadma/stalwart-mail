@@ -1,8 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, Check, CheckCircle2, Copy, Download, HardDrive, KeyRound, LockOpen, LogOut, Mail, MoreVertical, RotateCcw, Search, UserPlus, Users } from 'lucide-react'
+import { Ban, Check, CheckCircle2, Copy, Download, HardDrive, KeyRound, LockOpen, LogOut, Mail, MoreVertical, RotateCcw, Search, Smartphone, UserPlus, Users } from 'lucide-react'
 import { useRef, useState, type FormEvent } from 'react'
 import { useAuth } from 'react-oidc-context'
-import { adminApi, type CreatedStaff, type StaffMember } from '../api/admin'
+import { adminApi, type AppPassword, type CreatedStaff, type StaffMember } from '../api/admin'
 import AppLayout from '../components/AppLayout'
 import Avatar from '../components/Avatar'
 import Dialog from '../components/Dialog'
@@ -45,6 +45,10 @@ export default function AdminStaffPage() {
   const roles = useRoles()
   const isSuper = roles.includes('mail-super-admin')
   const isAdmin = isSuper || roles.includes('mail-admin')
+  // Staff (0) -> Helpdesk, Monitoring, Auditor (1) -> Admin (2) -> Super admin (3): you manage only people below you;
+  // a super admin may also manage another super admin. The server checks the same rule.
+  const myLevel = isSuper ? 3 : isAdmin ? 2 : roles.some((r) => ['mail-helpdesk', 'mail-monitoring', 'mail-auditor'].includes(r)) ? 1 : 0
+  const canManage = (p: StaffMember) => myLevel > (p.level ?? 0) || (myLevel === 3 && p.level === 3)
   const myEmail = String(auth.user?.profile.email ?? '').toLowerCase()
   const qc = useQueryClient()
   const { notify, fail } = useNotice()
@@ -57,6 +61,7 @@ export default function AdminStaffPage() {
   const [busy, setBusy] = useState(false)
   const [password, setPassword] = useState<CreatedStaff | null>(null)
   const [recovery, setRecovery] = useState<{ person: StaffMember; email: string } | null>(null)
+  const [apps, setApps] = useState<StaffMember | null>(null)
 
   const { data: staff = [], isLoading, error } = useQuery({
     queryKey: ['admin', 'staff', query],
@@ -121,6 +126,7 @@ export default function AdminStaffPage() {
         },
       })
     if (p.status !== 'left') items.push({ label: 'Reset password', icon: <KeyRound size={18} />, onClick: () => setPending({ kind: 'reset', person: p }) })
+    if (p.status !== 'left' && p.mailbox) items.push({ label: 'App passwords', icon: <Smartphone size={18} />, onClick: () => setApps(p) })
     if (isAdmin && p.status !== 'left') items.push({ label: 'Recovery email', icon: <Mail size={18} />, onClick: () => setRecovery({ person: p, email: p.recoveryEmail ?? '' }) })
     if (isAdmin && p.mailbox && p.status === 'active') items.push({ label: 'Change mailbox size', icon: <HardDrive size={18} />, onClick: () => setPending({ kind: 'quota', person: p }) })
     if (isAdmin && p.status === 'active') items.push({ label: 'Suspend', icon: <Ban size={18} />, onClick: () => setPending({ kind: 'disable', person: p }) })
@@ -169,7 +175,7 @@ export default function AdminStaffPage() {
               const used = p.mailbox?.usedBytes ?? 0
               const pct = quota ? Math.min(100, Math.round((used / quota) * 100)) : 0
               const isMe = p.email.toLowerCase() === myEmail
-              const items = isMe ? [] : menuFor(p)
+              const items = isMe || !canManage(p) ? [] : menuFor(p)
               return (
                 <div
                   key={p.id}
@@ -256,6 +262,9 @@ export default function AdminStaffPage() {
         )}
       </Dialog>
 
+      {/* App passwords (helpdesk and up): see them, remove all for a lost phone */}
+      <AppPasswordsDialog person={apps} onClose={() => setApps(null)} getToken={() => token.current} />
+
       <AddStaffDialog open={adding} onClose={() => setAdding(false)} getToken={() => token.current} />
 
       {/* Confirm: suspend / unsuspend / deactivate / reactivate / reset */}
@@ -323,9 +332,9 @@ function ConfirmBody({ pending, busy, onCancel, onConfirm }: { pending: Exclude<
   const danger = pending.kind === 'leaver' || pending.kind === 'disable'
   const text = {
     reset: `${p.email} gets a new temporary password (shown once) and is signed out everywhere. They must change it at the next sign-in.`,
-    disable: `${p.email} can't sign in and is signed out everywhere. Mail still arrives. Use this for a temporary block; you can unsuspend later.`,
+    disable: `${p.email} can't sign in and is signed out everywhere. Mail still arrives. Their app passwords (phones, Outlook) are removed too. Use this for a temporary block; you can unsuspend later.`,
     enable: `${p.email} can sign in again.`,
-    leaver: `${p.email} can't sign in. The mailbox is kept as an archive, but new mail to this address is rejected. Use this when someone leaves the company. A super admin can export the archive.`,
+    leaver: `${p.email} can't sign in. The mailbox is kept as an archive, but new mail to this address is rejected. Their app passwords (phones, Outlook) are removed. Use this when someone leaves the company. A super admin can export the archive.`,
     reactivate: `${p.email} can sign in again with a new temporary password. Old mail is all there, but mail sent while deactivated was rejected and is not in the mailbox.`,
     quota: '',
   }[pending.kind]
@@ -494,6 +503,102 @@ function AddStaffDialog({ open, onClose, getToken }: { open: boolean; onClose: (
             {busy ? 'Creating…' : 'Create staff'}
           </button>
         </form>
+      )}
+    </Dialog>
+  )
+}
+
+
+function AppPasswordsDialog({ person, onClose, getToken }: { person: StaffMember | null; onClose: () => void; getToken: () => string }) {
+  const qc = useQueryClient()
+  const { notify, fail } = useNotice()
+  const confirm = useConfirm()
+  const [busy, setBusy] = useState(false)
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['admin', 'staff', 'app-passwords', person?.id],
+    queryFn: () => adminApi.staffAppPasswords(getToken(), person!.id),
+    enabled: !!person,
+  })
+  const list: AppPassword[] = data?.list ?? []
+
+  async function removeOne(p: AppPassword) {
+    if (!person) return
+    const ok = await confirm({
+      title: `Remove "${p.description}"?`,
+      message: 'The device using this app password stops getting mail right away. Their other devices keep working.',
+      confirmText: 'Remove',
+      danger: true,
+    })
+    if (!ok) return
+    setBusy(true)
+    try {
+      await adminApi.removeStaffAppPassword(getToken(), person.id, p.id)
+      await qc.invalidateQueries({ queryKey: ['admin', 'staff', 'app-passwords', person.id] })
+      notify('App password removed')
+    } catch (e) {
+      fail(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function removeAll() {
+    if (!person) return
+    const ok = await confirm({
+      title: `Remove all app passwords of ${fullName(person)}?`,
+      message: 'Every phone and Outlook using them stops getting mail right away. Signing in on the web still works. They can make new ones in Account & security.',
+      confirmText: 'Remove all',
+      danger: true,
+    })
+    if (!ok) return
+    setBusy(true)
+    try {
+      const r = await adminApi.removeStaffAppPasswords(getToken(), person.id)
+      await qc.invalidateQueries({ queryKey: ['admin', 'staff', 'app-passwords', person.id] })
+      notify(`${r.removed} app password${r.removed === 1 ? '' : 's'} removed`)
+      onClose()
+    } catch (e) {
+      fail(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog open={!!person} title="App passwords" onClose={() => !busy && onClose()}>
+      {person && (
+        <div className="space-y-4">
+          <p className="text-sm text-gray-600">Phones and mail apps of {person.email}. Remove one device, or Remove all when a phone is lost or stolen.</p>
+          {error ? (
+            <p className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{error instanceof Error ? error.message : String(error)}</p>
+          ) : isLoading ? (
+            <div className="h-12 animate-pulse rounded-xl bg-gray-100" />
+          ) : list.length === 0 ? (
+            <p className="rounded-xl bg-gray-50 p-3 text-gray-600">No app passwords.</p>
+          ) : (
+            <ul className="divide-y divide-gray-100 rounded-xl ring-1 ring-gray-100">
+              {list.map((p) => (
+                <li key={p.id} className="flex items-center gap-3 px-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium">{p.description}</div>
+                    {p.createdAt && <div className="text-xs text-gray-500">Created {new Date(p.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</div>}
+                  </div>
+                  <button disabled={busy} className="rounded-full px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 disabled:opacity-40" onClick={() => removeOne(p)}>
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="flex justify-end gap-2">
+            <button disabled={busy} className="rounded-full px-4 py-2.5 text-gray-700 hover:bg-gray-100" onClick={onClose}>
+              Close
+            </button>
+            <button disabled={busy || list.length === 0} className="rounded-full bg-red-600 px-5 py-2.5 font-medium text-white hover:bg-red-700 disabled:opacity-40" onClick={removeAll}>
+              {busy ? 'Removing…' : 'Remove all'}
+            </button>
+          </div>
+        </div>
       )}
     </Dialog>
   )

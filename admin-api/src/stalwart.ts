@@ -353,3 +353,55 @@ export async function queueOverview(): Promise<{ known: boolean; waiting: number
   }
   return { known: false, waiting: 0, oldestMinutes: null, detail: `Can't read the mail queue: ${lastError}` }
 }
+
+// ---------------------------------------------------------------- app passwords (phones, Outlook, Thunderbird: IMAP/SMTP)
+// Mail apps can't sign in through Keycloak, so they use an app password: made by Stalwart ("app_…"),
+// shown once, only its hash is kept. The admin API key creates them on the person's behalf
+// (needs Impersonate + the App password permissions in Stalwart).
+export const MAX_APP_PASSWORDS = 5
+export type AppPassword = { id: string; description: string; createdAt?: string | null; expiresAt?: string | null }
+
+const NO_APP_ACCESS =
+  "Stalwart refused to manage app passwords. Give the admin API key the 'Impersonate' permission and the App password permissions (create, get, query, destroy) in Stalwart."
+
+async function appCall(calls: Call[]) {
+  try {
+    return await call(calls)
+  } catch (e) {
+    if (/forbidden|accountNotFound|401|403/i.test(String(e))) throw new Error(NO_APP_ACCESS)
+    throw e
+  }
+}
+
+export async function listAppPasswords(accountId: string): Promise<AppPassword[]> {
+  const res = await appCall([
+    ['x:AppPassword/query', { accountId, filter: {} }, 'q'],
+    ['x:AppPassword/get', { accountId, '#ids': { resultOf: 'q', name: 'x:AppPassword/query', path: '/ids' }, properties: ['description', 'createdAt', 'expiresAt'] }, 'g'],
+  ])
+  return ((res[1][1].list ?? []) as AppPassword[]).sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
+}
+
+// The secret comes back only here, once
+export async function createAppPassword(accountId: string, description: string): Promise<{ id: string; secret: string }> {
+  const res = await appCall([['x:AppPassword/set', { accountId, create: { a1: { description, permissions: { '@type': 'Inherit' }, allowedIps: {} } } }, 'c']])
+  const made = res[0][1]?.created?.a1 as { id?: string; secret?: string } | undefined
+  if (!made?.id || !made.secret) throw new Error('Stalwart created the app password but did not return it. Delete it and try again.')
+  return { id: made.id, secret: made.secret }
+}
+
+export async function destroyAppPasswords(accountId: string, ids: string[]) {
+  if (ids.length) await appCall([['x:AppPassword/set', { accountId, destroy: ids }, 'd']])
+}
+
+// All of them (lost phone, suspended, deactivated). Returns how many were removed.
+export async function removeAllAppPasswords(accountId: string) {
+  const list = await listAppPasswords(accountId)
+  await destroyAppPasswords(accountId, list.map((p) => p.id))
+  return list.length
+}
+
+// A person's own mailbox (user account, not a shared one) by username
+export async function userAccountId(username: string): Promise<string | null> {
+  const name = username.toLowerCase()
+  return (await listAccounts()).find((a) => a.name.toLowerCase() === name)?.id ?? null
+}
