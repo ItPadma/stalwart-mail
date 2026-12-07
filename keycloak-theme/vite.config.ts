@@ -9,6 +9,7 @@ export default defineConfig({
         react(),
         tailwindcss(),
         keycloakify({
+            environmentVariables: [{ name: "MAIL_WEB_URL", default: "" }],
             themeName: "office-mail",
             accountThemeImplementation: "none"
         })

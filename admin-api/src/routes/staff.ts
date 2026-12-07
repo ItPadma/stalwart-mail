@@ -1,6 +1,7 @@
 import { Router, type Response } from 'express'
 import { z } from 'zod'
 import { audit } from '../audit.js'
+import { EMAIL, isLocked, mask, recoveryOf, setRecoveryEmail, unlock } from '../security.js'
 import { requireRole, type Admin } from '../auth.js'
 import { cfg, ROLES } from '../config.js'
 import { kc } from '../keycloak.js'
@@ -29,7 +30,14 @@ function mailboxOf(username: string, accounts: StalwartAccount[]) {
 staff.get('/', requireRole(...HELPDESK_UP), async (req, res) => {
   const search = typeof req.query.search === 'string' ? req.query.search.trim() : ''
   const client = await kc()
-  const [users, accounts] = await Promise.all([client.users.find({ max: 500, ...(search ? { search } : {}) }), listAccounts()])
+  const [users, accounts, supers, admins] = await Promise.all([
+    client.users.find({ max: 500, briefRepresentation: false, ...(search ? { search } : {}) }), // full: includes the recovery email
+    listAccounts(),
+    client.roles.findUsersWithRole({ name: ROLES.superAdmin, max: 500 }).catch(() => []),
+    client.roles.findUsersWithRole({ name: ROLES.admin, max: 500 }).catch(() => []),
+  ])
+  const adminIds = new Set([...supers, ...admins].map((u) => u.id)) // admins may always send to group accounts
+  const locked = await lockedIds(users.map((u) => u.id!).filter(Boolean))
 
   res.json(
     users
@@ -46,6 +54,9 @@ staff.get('/', requireRole(...HELPDESK_UP), async (req, res) => {
           lastName: u.lastName ?? '',
           enabled: u.enabled ?? false,
           status,
+          isAdmin: adminIds.has(u.id),
+          locked: locked.has(u.id!), // too many wrong passwords: Keycloak blocks sign-in for a while
+          recoveryEmail: recoveryOf(u),
           createdAt: u.createdTimestamp ?? null,
           mailbox: box ? { id: box.id, quotaBytes: box.quotas?.maxDiskQuota ?? null, usedBytes: box.usedDiskQuota ?? 0 } : null,
         }
@@ -53,6 +64,20 @@ staff.get('/', requireRole(...HELPDESK_UP), async (req, res) => {
       .sort((a, b) => a.username!.localeCompare(b.username!)),
   )
 })
+
+// Who is locked out right now (Keycloak brute force detection), 20 at a time, remembered for 30 seconds
+let lockCache: { at: number; ids: Set<string> } | null = null
+async function lockedIds(ids: string[]) {
+  if (lockCache && Date.now() - lockCache.at < 30_000) return lockCache.ids
+  const out = new Set<string>()
+  for (let i = 0; i < ids.length; i += 20) {
+    const part = ids.slice(i, i + 20)
+    const res = await Promise.all(part.map((id) => isLocked(id).catch(() => false)))
+    part.forEach((id, k) => res[k] && out.add(id))
+  }
+  lockCache = { at: Date.now(), ids: out }
+  return out
+}
 
 const CreateStaff = z.object({
   firstName: z.string().trim().min(1).max(60),
@@ -143,12 +168,41 @@ staff.post('/:id/reset-password', requireRole(...HELPDESK_UP), async (req, res) 
   try {
     await t.client.users.resetPassword({ id: t.user.id!, credential: { type: 'password', value: password, temporary: true } })
     await t.client.users.logout({ id: t.user.id! })
+    await unlock(t.user.id!).catch(() => {}) // a new password also clears a sign-in lock
+    lockCache = null
   } catch (e) {
     await audit(t.admin, 'staff.resetPassword', t.email, 'failed', String(e))
     throw e
   }
   await audit(t.admin, 'staff.resetPassword', t.email, 'ok')
   res.json({ username: t.username, email: t.email, temporaryPassword: password })
+})
+
+// Clear a sign-in lock (too many wrong passwords) so the person can try again right away
+staff.post('/:id/unlock', requireRole(...HELPDESK_UP), async (req, res) => {
+  const t = await loadTarget(req.params.id, res)
+  if (!t) return
+  await unlock(t.user.id!)
+  lockCache = null
+  await audit(t.admin, 'staff.unlock', t.email, 'ok', 'Cleared the sign-in lock (too many wrong passwords)')
+  res.json({ ok: true })
+})
+
+// Set or remove someone's recovery email (personal address for "Forgot password")
+staff.put('/:id/recovery-email', requireRole(...ADMINS), async (req, res) => {
+  const body = z.object({ email: z.string().trim().toLowerCase().max(200).nullable() }).safeParse(req.body)
+  if (!body.success || (body.data.email && !EMAIL.test(body.data.email))) return res.status(400).json({ error: 'Type a valid email address.' })
+  if (!cfg.allowInternalRecovery && body.data.email?.endsWith(`@${cfg.mailDomain}`)) return res.status(400).json({ error: `Use a personal address, not a @${cfg.mailDomain} one.` })
+  const t = await loadTarget(req.params.id, res)
+  if (!t) return
+  try {
+    await setRecoveryEmail(t.user.id!, body.data.email)
+  } catch (e) {
+    await audit(t.admin, 'staff.recoveryEmail', t.email, 'failed', String(e))
+    return res.status(500).json({ error: e instanceof Error ? e.message : String(e) })
+  }
+  await audit(t.admin, 'staff.recoveryEmail', t.email, 'ok', body.data.email ? `Set the recovery email to ${mask(body.data.email)}` : 'Removed the recovery email')
+  res.json({ ok: true })
 })
 
 // POST /:id/disable and /:id/enable -> block or allow sign-in (mail keeps arriving)
@@ -181,9 +235,10 @@ staff.patch('/:id/quota', requireRole(...ADMINS), async (req, res) => {
   if (!t.user.enabled) return res.status(409).json({ error: `${t.username} is suspended, so the size can't be changed` })
   const newBytes = Math.round(parsed.data.quotaGB * GB)
   const used = box.usedDiskQuota ?? 0
-  if (newBytes < used) {
+  // The new size must leave the mailbox below 90% full (same as the red bar in Admin › Staff)
+  if (used >= newBytes * 0.9) {
     const usedGB = (used / GB).toFixed(1)
-    return res.status(400).json({ error: `This mailbox already uses ${usedGB} GB. Choose a size of at least ${Math.ceil(used / GB)} GB.` })
+    return res.status(400).json({ error: `This mailbox already uses ${usedGB} GB. Choose a size that leaves it below 90% full (at least ${Math.ceil(used / 0.9 / GB * 10) / 10} GB).` })
   }
   try {
     await updateAccount(box.id, { quotas: { maxDiskQuota: Math.round(parsed.data.quotaGB * GB) } })

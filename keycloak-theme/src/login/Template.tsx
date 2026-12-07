@@ -19,6 +19,14 @@ const ALERT_STYLE: Record<string, string> = {
     info: "border-brand-200 bg-brand-50 text-brand-900"
 };
 
+// The mail app's "Forgot password" page: MAIL_WEB_URL (set on the Keycloak container from infra/.env),
+// else mail.<same domain as this login page>
+function forgotPasswordUrl(webUrl?: string) {
+    if (webUrl && /^https?:\/\//.test(webUrl)) return new URL("/forgot-password", webUrl).toString();
+    const host = window.location.hostname.replace(/^auth\./, "mail.");
+    return `${window.location.protocol}//${host}/forgot-password`;
+}
+
 export default function Template(props: TemplateProps<KcContext, I18n>) {
     const {
         displayInfo = false,
@@ -116,6 +124,14 @@ export default function Template(props: TemplateProps<KcContext, I18n>) {
                     )}
 
                     {children}
+
+                    {/* Our own "Forgot password?" (the reset link goes to the person's recovery email, not the work
+                        mailbox they can't open). The web app lives at mail.<domain>, the login page at auth.<domain>. */}
+                    {kcContext.pageId === "login.ftl" && (
+                        <p className="mt-4 text-center text-sm">
+                            <a href={forgotPasswordUrl((kcContext.properties as Record<string, string | undefined>).MAIL_WEB_URL)}>Forgot password?</a>
+                        </p>
+                    )}
 
                     {auth !== undefined && auth.showTryAnotherWayLink && (
                         <form id="kc-select-try-another-way-form" action={url.loginAction} method="post" className="mt-4 text-center">

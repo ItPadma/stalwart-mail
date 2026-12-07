@@ -291,8 +291,14 @@ export async function submitAs(accountId: string, raw: Buffer, from: string, rcp
   const using = [...MAIL, 'urn:ietf:params:jmap:submission']
   const ids = await call([['Identity/get', { accountId }, 'i']], using)
   const identities = ids[0][1].list as { id: string; email: string }[]
-  const identity = identities.find((i) => i.email.toLowerCase() === from.toLowerCase()) ?? identities[0]
-  if (!identity) throw new Error(`No sender identity for ${from}`)
+  let identity = identities.find((i) => i.email.toLowerCase() === from.toLowerCase()) ?? identities[0]
+  if (!identity) {
+    // a fresh account (e.g. the system sender) has no identity yet: create one
+    const made = await call([['Identity/set', { accountId, create: { i1: { name: 'Mail system', email: from } } }, 'c']], using)
+    const id = made[0][1]?.created?.i1?.id as string | undefined
+    if (!id) throw new Error(`No sender identity for ${from}`)
+    identity = { id, email: from }
+  }
   await call(
     [
       ['Email/import', { accountId, emails: { e1: { blobId, mailboxIds: { [drafts]: true }, keywords: { $draft: true, $seen: true } } } }, 'i'],
@@ -308,4 +314,42 @@ export async function submitAs(accountId: string, raw: Buffer, from: string, rcp
     ],
     using,
   )
+}
+
+// ---------------------------------------------------------------- mail queue (Admin › Monitoring)
+// How many messages wait to be delivered, and how long the oldest one waits.
+// The queue object's name is tried from a short list (it differs between Stalwart versions); the one
+// that answers is remembered. If none answers, the check reports "unknown" instead of alerting.
+let queueObject: string | null = null
+const QUEUE_OBJECTS = ['x:QueuedMessage', 'x:QueueMessage', 'x:MessageQueue', 'x:Queue']
+const DATE_KEYS = ['created', 'createdAt', 'receivedAt', 'queuedAt', 'arrivedAt', 'date']
+
+function messageTime(m: Record<string, unknown>): number | null {
+  for (const k of DATE_KEYS) {
+    const v = m[k]
+    if (typeof v === 'string' && !Number.isNaN(Date.parse(v))) return Date.parse(v)
+    if (typeof v === 'number') return v > 1e12 ? v : v * 1000 // milliseconds or seconds
+  }
+  return null
+}
+
+export async function queueOverview(): Promise<{ known: boolean; waiting: number; oldestMinutes: number | null; detail: string }> {
+  let lastError = 'no queue object answered'
+  for (const name of queueObject ? [queueObject] : QUEUE_OBJECTS) {
+    try {
+      const res = await call([
+        [`${name}/query`, { filter: {}, limit: 1000 }, 'q'],
+        [`${name}/get`, { '#ids': { resultOf: 'q', name: `${name}/query`, path: '/ids' } }, 'g'],
+      ])
+      queueObject = name
+      const list = (res.find((r) => r[2] === 'g')?.[1]?.list ?? []) as Record<string, unknown>[]
+      const times = list.map(messageTime).filter((t): t is number => t !== null)
+      const oldest = times.length ? Math.min(...times) : null
+      return { known: true, waiting: list.length, oldestMinutes: oldest === null ? (list.length ? null : 0) : Math.floor((Date.now() - oldest) / 60_000), detail: name }
+    } catch (e) {
+      lastError = e instanceof Error ? e.message : String(e)
+      if (queueObject) queueObject = null // try the whole list again next time
+    }
+  }
+  return { known: false, waiting: 0, oldestMinutes: null, detail: `Can't read the mail queue: ${lastError}` }
 }

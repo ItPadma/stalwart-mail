@@ -5,7 +5,7 @@ import { cfg } from './config.js'
 // Keycloak's public keys, fetched once and cached by jose
 const jwks = createRemoteJWKSet(new URL(`${cfg.keycloakUrl}/realms/${cfg.realm}/protocol/openid-connect/certs`))
 
-export type Admin = { email: string; name: string; roles: string[] }
+export type Admin = { id: string; email: string; name: string; roles: string[] }
 
 // Every request must carry a valid Keycloak login token meant for this API
 export async function authenticate(req: Request, res: Response, next: NextFunction) {
@@ -15,6 +15,7 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     const { payload } = await jwtVerify(header.slice(7), jwks, { issuer: cfg.issuer, audience: cfg.audience })
     const realmAccess = payload.realm_access as { roles?: string[] } | undefined
     const admin: Admin = {
+      id: String(payload.sub ?? ''),
       email: String(payload.email ?? payload.preferred_username ?? 'unknown'),
       name: String(payload.name ?? ''),
       roles: realmAccess?.roles ?? [],

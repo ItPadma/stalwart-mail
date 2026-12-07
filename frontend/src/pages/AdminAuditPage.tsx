@@ -13,6 +13,7 @@ const AREAS: [string, string][] = [
   ['shared', 'Shared & group accounts'],
   ['security', 'Quarantine & virus scan'],
   ['backups', 'Backups'],
+  ['monitoring', 'Monitoring'],
   ['other', 'Other'],
 ]
 
@@ -54,6 +55,17 @@ const ACTION: Record<string, string> = {
   'backup.location.off': 'Switched off backup location',
   'backup.notify': 'Changed backup notifications',
   'backup.settings': 'Changed backup settings',
+  'monitor.recipient.add': 'Added alert recipient',
+  'monitor.recipient.remove': 'Removed alert recipient',
+  'monitor.recipient.ignore': 'Ignored alert request',
+  'monitor.alert.edit': 'Changed who gets an alert',
+  'monitor.test': 'Sent test alert',
+  'staff.unlock': 'Unlocked sign-in',
+  'staff.recoveryEmail': 'Changed recovery email',
+  'account.recoveryEmail.set': 'Set own recovery email',
+  'account.recoveryEmail.remove': 'Removed own recovery email',
+  'password.reset.request': 'Asked for a reset link',
+  'password.reset.done': 'Reset password with link',
 }
 const RESULTS: [string, string][] = [
   ['all', 'All'],

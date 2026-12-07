@@ -1,4 +1,5 @@
-import { LogOut } from 'lucide-react'
+import { LogOut, ShieldCheck } from 'lucide-react'
+import { useNavigate } from 'react-router'
 import { useEffect, useRef, useState } from 'react'
 import { useMailApi } from '../hooks/useMailApi'
 import { usePresence } from '../hooks/usePresence'
@@ -7,6 +8,7 @@ import Avatar from './Avatar'
 // Avatar button -> small menu with name, email, account settings and log out
 export default function ProfileMenu() {
   const { me, logout } = useMailApi()
+  const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const { mounted, visible } = usePresence(open, 150)
@@ -43,7 +45,15 @@ export default function ProfileMenu() {
               <div className="truncate text-gray-500">{me.email}</div>
             </div>
           </div>
-          {/* "Account & security" (Keycloak account page) comes back later, with a branded page */}
+          <button
+            className="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-gray-50"
+            onClick={() => {
+              setOpen(false)
+              navigate('/settings/security')
+            }}
+          >
+            <ShieldCheck size={18} className="text-gray-500" /> Account &amp; security
+          </button>
           <button className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-red-700 hover:bg-red-50" onClick={logout}>
             <LogOut size={18} /> Log out
           </button>

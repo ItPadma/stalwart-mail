@@ -10,6 +10,8 @@ export type StaffMember = {
   isAdmin?: boolean // admin or super admin
   createdAt: number | null
   mailbox: { id: string; quotaBytes: number | null; usedBytes: number } | null
+  locked?: boolean // too many wrong passwords: sign-in blocked for a while
+  recoveryEmail?: string | null // personal address for "Forgot password"
 }
 
 export type NewStaff = { firstName: string; lastName: string; username?: string; quotaGB: number }
@@ -97,6 +99,34 @@ export type BackupInfo = {
 }
 export type AuditEntry = { time: string; actor: string; action: string; target: string; result: 'ok' | 'failed'; detail?: string }
 export type AuditQuery = { area: string; result: string; q: string; from: string; to: string }
+export type MonitorService = { name: string; ok: boolean; detail: string }
+export type MonitorSnapshot = {
+  at: string
+  disks: { label: string; path: string; usedPct: number; used: number; total: number }[]
+  ram: { usedPct: number; used: number; total: number } | null
+  cpu: { usedPct: number } | null
+  services: MonitorService[]
+  clamav: MonitorService
+  queue: { known: boolean; waiting: number; oldestMinutes: number | null; detail: string }
+  quarantine: { waiting: number }
+}
+export type MonitorAlert = {
+  id: string
+  name: string
+  rule: string
+  forMinutes: number
+  state: { status: 'ok' | 'pending' | 'problem'; since: string | null; lastSent: string | null; detail: string }
+  recipients: string[]
+}
+export type MonitorRecipient = { id: string; name: string; kind: 'person' | 'group'; addedAt: string }
+export type MonitorPending = { chatId: number; name: string; kind: 'person' | 'group'; at: string }
+export type MonitorInfo = {
+  snapshot: MonitorSnapshot | null
+  alerts: MonitorAlert[]
+  recipients: MonitorRecipient[]
+  pending: MonitorPending[]
+  telegram: { enabled: boolean; username: string | null; error?: string }
+}
 export type ScanResult = { result: 'clean' | 'held' | 'virus'; message?: string }
 
 export type Member = { id: string; username: string; email: string; name: string }
@@ -164,8 +194,23 @@ export const adminApi = {
     const qs = new URLSearchParams({ area: f.area, result: f.result, q: f.q, from: f.from, to: f.to, ...(page === 'all' ? { all: '1' } : { page: String(page), limit: '50' }) })
     return request<{ entries: AuditEntry[]; total: number; start: number; pageSize: number; more: boolean }>(token, `/audit?${qs}`)
   },
+  monitoring: (token: string) => request<MonitorInfo>(token, '/monitoring'),
+  addRecipient: (token: string, chatId: number, name: string) => request<{ ok: true }>(token, '/monitoring/recipients', { method: 'POST', body: JSON.stringify({ chatId, name }) }),
+  ignorePending: (token: string, chatId: number) => request<{ ok: true }>(token, `/monitoring/pending/${chatId}`, { method: 'DELETE' }),
+  removeRecipient: (token: string, id: string) => request<{ ok: true }>(token, `/monitoring/recipients/${id}`, { method: 'DELETE' }),
+  setAlertRecipient: (token: string, alertId: string, recipientId: string, on: boolean) =>
+    request<{ ok: true }>(token, `/monitoring/alerts/${alertId}/${recipientId}`, { method: 'PUT', body: JSON.stringify({ on }) }),
+  testRecipient: (token: string, id: string) => request<{ ok: true }>(token, `/monitoring/recipients/${id}/test`, { method: 'POST' }),
   listStaff: (token: string, search = '') => request<StaffMember[]>(token, `/staff${search ? `?search=${encodeURIComponent(search)}` : ''}`),
   createStaff: (token: string, input: NewStaff) => request<CreatedStaff>(token, '/staff', { method: 'POST', body: JSON.stringify(input) }),
+  unlockStaff: (token: string, id: string) => request<{ ok: true }>(token, `/staff/${id}/unlock`, { method: 'POST' }),
+  setStaffRecoveryEmail: (token: string, id: string, email: string | null) =>
+    request<{ ok: true }>(token, `/staff/${id}/recovery-email`, { method: 'PUT', body: JSON.stringify({ email }) }),
+  mySecurity: (token: string) => request<{ recoveryEmail: string | null }>(token, '/account/security'),
+  sendRecoveryCode: (token: string, email: string) => request<{ ok: true; sentTo: string }>(token, '/account/recovery-email', { method: 'POST', body: JSON.stringify({ email }) }),
+  verifyRecoveryCode: (token: string, code: string) =>
+    request<{ ok: true; recoveryEmail: string }>(token, '/account/recovery-email/verify', { method: 'POST', body: JSON.stringify({ code }) }),
+  removeRecoveryEmail: (token: string) => request<{ ok: true }>(token, '/account/recovery-email', { method: 'DELETE' }),
   resetPassword: (token: string, id: string) => request<CreatedStaff>(token, `/staff/${id}/reset-password`, { method: 'POST' }),
   disable: (token: string, id: string) => request<{ ok: true }>(token, `/staff/${id}/disable`, { method: 'POST' }),
   enable: (token: string, id: string) => request<{ ok: true }>(token, `/staff/${id}/enable`, { method: 'POST' }),
@@ -199,4 +244,24 @@ export const adminApi = {
     request<{ ok: true }>(token, `/shared/lists/${id}/senders`, { method: 'PUT', body: JSON.stringify({ emails }) }),
   setQuota: (token: string, id: string, quotaGB: number) =>
     request<{ ok: true }>(token, `/staff/${id}/quota`, { method: 'PATCH', body: JSON.stringify({ quotaGB }) }),
+}
+
+
+// Forgot password: these work without signing in
+async function publicRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  let r: Response
+  try {
+    r = await fetch(`/admin-api/public${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } })
+  } catch {
+    throw new Error("Can't reach the server. Check your connection and try again.")
+  }
+  const body = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(body.error ?? `Server: ${r.status} ${r.statusText}`)
+  return body as T
+}
+export type ForgotResult = { status: 'sent'; sentTo: string } | { status: 'no-recovery' | 'not-found' | 'disabled' }
+export const publicApi = {
+  forgot: (login: string) => publicRequest<ForgotResult>('/forgot', { method: 'POST', body: JSON.stringify({ login }) }),
+  checkReset: (token: string) => publicRequest<{ valid: boolean }>(`/reset/${encodeURIComponent(token)}`),
+  reset: (token: string, password: string) => publicRequest<{ ok: true; username: string }>('/reset', { method: 'POST', body: JSON.stringify({ token, password }) }),
 }

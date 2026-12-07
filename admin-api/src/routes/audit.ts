@@ -18,6 +18,9 @@ const AREA: Record<string, string> = {
   quarantine: 'security',
   scan: 'security',
   backup: 'backups',
+  monitor: 'monitoring',
+  account: 'staff',
+  password: 'staff',
 }
 
 async function readAll(): Promise<Entry[]> {

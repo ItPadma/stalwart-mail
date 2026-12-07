@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, Check, CheckCircle2, Copy, Download, HardDrive, KeyRound, LogOut, MoreVertical, RotateCcw, Search, UserPlus, Users } from 'lucide-react'
+import { Ban, Check, CheckCircle2, Copy, Download, HardDrive, KeyRound, LockOpen, LogOut, Mail, MoreVertical, RotateCcw, Search, UserPlus, Users } from 'lucide-react'
 import { useRef, useState, type FormEvent } from 'react'
 import { useAuth } from 'react-oidc-context'
 import { adminApi, type CreatedStaff, type StaffMember } from '../api/admin'
@@ -16,6 +16,8 @@ import { MB } from '../utils/format'
 const GB = 1024 * MB
 const gb = (bytes: number) => (bytes / GB).toFixed(bytes >= 10 * GB ? 0 : 1)
 const QUOTA_CHOICES = [1, 2, 5, 10]
+const FULL_AT = 0.9 // a new size must leave the mailbox below 90% full (same as the red bar)
+const tooSmall = (sizeGB: number, usedBytes: number) => usedBytes >= sizeGB * GB * FULL_AT
 const fullName = (p: StaffMember) => `${p.firstName} ${p.lastName}`.trim() || p.username
 
 const STATUS = {
@@ -54,6 +56,7 @@ export default function AdminStaffPage() {
   const [pending, setPending] = useState<Pending>(null)
   const [busy, setBusy] = useState(false)
   const [password, setPassword] = useState<CreatedStaff | null>(null)
+  const [recovery, setRecovery] = useState<{ person: StaffMember; email: string } | null>(null)
 
   const { data: staff = [], isLoading, error } = useQuery({
     queryKey: ['admin', 'staff', query],
@@ -68,8 +71,10 @@ export default function AdminStaffPage() {
       reload()
       notify(message)
       setPending(null)
+      return true
     } catch (e) {
       fail(e)
+      return false
     } finally {
       setBusy(false)
     }
@@ -102,7 +107,21 @@ export default function AdminStaffPage() {
 
   function menuFor(p: StaffMember): MenuItem[] {
     const items: MenuItem[] = []
+    if (p.locked)
+      items.push({
+        label: 'Unlock sign-in',
+        icon: <LockOpen size={18} />,
+        onClick: async () => {
+          const ok = await confirm({
+            title: `Unlock ${fullName(p)}?`,
+            message: 'Their sign-in was blocked after too many wrong passwords. Unlocking lets them try again right away.',
+            confirmText: 'Unlock',
+          })
+          if (ok) await run(() => adminApi.unlockStaff(token.current, p.id), `${fullName(p)} can sign in again`)
+        },
+      })
     if (p.status !== 'left') items.push({ label: 'Reset password', icon: <KeyRound size={18} />, onClick: () => setPending({ kind: 'reset', person: p }) })
+    if (isAdmin && p.status !== 'left') items.push({ label: 'Recovery email', icon: <Mail size={18} />, onClick: () => setRecovery({ person: p, email: p.recoveryEmail ?? '' }) })
     if (isAdmin && p.mailbox && p.status === 'active') items.push({ label: 'Change mailbox size', icon: <HardDrive size={18} />, onClick: () => setPending({ kind: 'quota', person: p }) })
     if (isAdmin && p.status === 'active') items.push({ label: 'Suspend', icon: <Ban size={18} />, onClick: () => setPending({ kind: 'disable', person: p }) })
     if (isAdmin && p.status === 'disabled') items.push({ label: 'Unsuspend', icon: <CheckCircle2 size={18} />, onClick: () => setPending({ kind: 'enable', person: p }) })
@@ -163,6 +182,11 @@ export default function AdminStaffPage() {
                       {fullName(p)} {isMe && <span className="text-xs font-normal text-gray-400">(you)</span>}
                     </div>
                     <div className="truncate text-gray-500">{p.email}</div>
+                    {p.status !== 'left' && (
+                      <div className="truncate text-xs text-gray-400" title="Personal address for Forgot password">
+                        {p.recoveryEmail ? `Recovery: ${p.recoveryEmail}` : 'No recovery email'}
+                      </div>
+                    )}
                   </div>
                   <div className="order-last w-full sm:order-none sm:w-56">
                     {p.mailbox ? (
@@ -179,6 +203,11 @@ export default function AdminStaffPage() {
                       <span className="text-xs text-amber-700">No mailbox yet</span>
                     )}
                   </div>
+                  {p.locked && (
+                    <span className="rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-700" title="Too many wrong passwords. Unlocks by itself, or use Unlock sign-in.">
+                      Locked
+                    </span>
+                  )}
                   <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${STATUS[p.status].style}`}>{STATUS[p.status].text}</span>
                   {items.length > 0 ? <Menu trigger={<MoreVertical size={18} />} title="Actions" items={items} /> : <span className="w-10" />}
                 </div>
@@ -187,6 +216,45 @@ export default function AdminStaffPage() {
           </div>
         </div>
       </article>
+
+      {/* Recovery email (admins): personal address that receives "Forgot password" links */}
+      <Dialog open={!!recovery} title="Recovery email" onClose={() => setRecovery(null)}>
+        {recovery && (
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const email = recovery.email.trim()
+              void run(() => adminApi.setStaffRecoveryEmail(token.current, recovery.person.id, email || null), email ? 'Recovery email saved' : 'Recovery email removed').then((ok) => ok && setRecovery(null))
+            }}
+          >
+            <p className="text-sm text-gray-600">
+              A personal address of {fullName(recovery.person)} (for example Gmail). "Forgot password" sends the reset link there. Staff can also set it themselves in Account &amp; security.
+            </p>
+            <input
+              type="email"
+              className="w-full rounded-xl bg-gray-50 px-3 py-2.5 outline-none ring-1 ring-gray-200 focus:bg-white focus:ring-2 focus:ring-brand-200"
+              placeholder="name@gmail.com"
+              value={recovery.email}
+              onChange={(e) => setRecovery({ ...recovery, email: e.target.value })}
+              autoFocus
+            />
+            <div className="flex justify-end gap-2">
+              {recovery.person.recoveryEmail && (
+                <button type="button" disabled={busy} className="mr-auto rounded-full px-4 py-2.5 text-red-700 hover:bg-red-50" onClick={() => setRecovery({ ...recovery, email: '' })}>
+                  Clear
+                </button>
+              )}
+              <button type="button" className="rounded-full px-4 py-2.5 text-gray-700 hover:bg-gray-100" onClick={() => setRecovery(null)}>
+                Cancel
+              </button>
+              <button disabled={busy} className="rounded-full bg-brand-800 px-5 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-40">
+                Save
+              </button>
+            </div>
+          </form>
+        )}
+      </Dialog>
 
       <AddStaffDialog open={adding} onClose={() => setAdding(false)} getToken={() => token.current} />
 
@@ -230,7 +298,16 @@ export default function AdminStaffPage() {
         person={pending?.kind === 'quota' ? pending.person : null}
         busy={busy}
         onClose={() => !busy && setPending(null)}
-        onSave={(p, size) => run(() => adminApi.setQuota(token.current, p.id, size), `${p.email}: mailbox size ${size} GB`)}
+        onSave={async (p, size) => {
+          const from = p.mailbox?.quotaBytes ? `${gb(p.mailbox.quotaBytes)} GB` : 'no limit'
+          setPending(null)
+          const ok = await confirm({
+            title: 'Change mailbox size?',
+            message: `${p.email} goes from ${from} to ${size} GB. They use ${gb(p.mailbox?.usedBytes ?? 0)} GB now.`,
+            confirmText: 'Change size',
+          })
+          if (ok) await run(() => adminApi.setQuota(token.current, p.id, size), `${p.email}: mailbox size ${size} GB`)
+        }}
       />
 
       {/* One-time password after reset */}
@@ -294,7 +371,7 @@ function QuotaDialog({ person, busy, onClose, onSave }: { person: StaffMember | 
             {QUOTA_CHOICES.map((n) => (
               <button
                 key={n}
-                disabled={n * GB < used}
+                disabled={tooSmall(n, used)}
                 onClick={() => setSize(n)}
                 className={`rounded-xl px-3 py-3 font-medium ring-1 transition disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-400 disabled:line-through disabled:ring-gray-100 ${size === n ? 'bg-brand-50 text-brand-900 ring-brand-300' : 'bg-white ring-gray-200 hover:bg-gray-50'}`}
               >
@@ -302,15 +379,15 @@ function QuotaDialog({ person, busy, onClose, onSave }: { person: StaffMember | 
               </button>
             ))}
           </div>
-          {QUOTA_CHOICES.some((n) => n * GB < used) && (
-            <p className="rounded-xl bg-gray-50 p-3 text-gray-600">Sizes smaller than what is already used are not available. Ask them to clean up first.</p>
+          {QUOTA_CHOICES.some((n) => tooSmall(n, used)) && (
+            <p className="rounded-xl bg-gray-50 p-3 text-gray-600">Sizes that would leave the mailbox 90% full or more aren't available.</p>
           )}
           <div className="flex justify-end gap-2">
             <button disabled={busy} className="rounded-full px-4 py-2.5 text-gray-700 hover:bg-gray-100" onClick={onClose}>
               Cancel
             </button>
             <button
-              disabled={busy || size === current || size * GB < used}
+              disabled={busy || size === current || tooSmall(size, used)}
               className="rounded-full bg-brand-800 px-5 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-50"
               onClick={() => onSave(person, size)}
             >

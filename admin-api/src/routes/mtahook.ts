@@ -73,7 +73,7 @@ export async function refusal(sender: string | null, recipient: string): Promise
 const accept = { action: 'accept' }
 const reject = (message: string) => ({ action: 'reject', response: { status: 550, enhanced_status: '5.7.1', message } })
 
-const SYSTEM: Admin = { email: 'system (mail scan)', name: 'system', roles: [] }
+const SYSTEM: Admin = { id: 'system', email: 'system (mail scan)', name: 'system', roles: [] }
 
 export async function mtaHook(req: Request, res: Response) {
   if (!cfg.mtaHookSecret || !authorized(req)) return res.status(401).json({ error: 'unauthorized' })

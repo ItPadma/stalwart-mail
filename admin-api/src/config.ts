@@ -29,6 +29,16 @@ export const cfg = {
   quarantineDays: Number(process.env.QUARANTINE_DAYS ?? 30),
   backupDir: process.env.BACKUP_DIR ?? '/backup', // infra/backup on the server (settings.json, status.json)
   timeZone: process.env.OFFICE_TIME_ZONE ?? 'Asia/Jakarta', // used in export file names
+  // Forgot password: the reset link points to the web app; codes and links come from this mailbox
+  webUrl: process.env.PUBLIC_WEB_URL ?? `https://mail.${process.env.MAIL_DOMAIN ?? 'company.test'}`,
+  systemSender: process.env.SYSTEM_SENDER ?? `noreply@${process.env.MAIL_DOMAIN ?? 'company.test'}`,
+  // Laptop testing only: allow a @company.test address as recovery email (the laptop can't reach Gmail). Never on the live server.
+  allowInternalRecovery: process.env.ALLOW_INTERNAL_RECOVERY === 'true',
+  // Monitoring (Admin › Monitoring)
+  telegramToken: process.env.TELEGRAM_BOT_TOKEN ?? '', // from @BotFather; empty = no Telegram messages
+  monitorDisks: process.env.MONITOR_DISKS ?? 'Mail data=/data,Backups=/backup', // label=path inside this container
+  postgresHost: process.env.POSTGRES_HOST ?? 'postgres',
+  nginxHost: process.env.NGINX_HOST ?? 'nginx',
 }
 
 // Who may do what (Keycloak realm roles)

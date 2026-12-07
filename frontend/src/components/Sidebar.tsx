@@ -1,4 +1,4 @@
-import { Archive, Cloud, DatabaseBackup, FileClock, FileText, Folder, Inbox, Pencil, Send, ShieldAlert, Trash2, User, Users, UsersRound, type LucideIcon } from 'lucide-react'
+import { Activity, Archive, Cloud, DatabaseBackup, FileClock, FileText, Folder, Inbox, Pencil, Send, ShieldAlert, Trash2, User, Users, UsersRound, type LucideIcon } from 'lucide-react'
 import { NavLink, useNavigate } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useAuth } from 'react-oidc-context'
@@ -22,6 +22,7 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const roles = useRoles()
   const canSeeBackups = roles.includes('mail-super-admin') || roles.includes('mail-admin')
   const canSeeAudit = roles.includes('mail-super-admin') || roles.includes('mail-auditor')
+  const canSeeMonitoring = ['mail-super-admin', 'mail-admin', 'mail-monitoring'].some((r) => roles.includes(r))
 
   return (
     <nav className="flex h-full w-64 shrink-0 flex-col overflow-y-auto bg-gray-50 p-3 lg:w-56">
@@ -45,7 +46,7 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
         <SharedSection key={a.id} account={a} onNavigate={onNavigate} />
       ))}
 
-      {(isAdmin || canSeeAudit) && (
+      {(isAdmin || canSeeAudit || canSeeMonitoring) && (
         <>
           <div className="mb-1 mt-5 px-3 text-xs font-medium uppercase tracking-wide text-gray-400">Admin</div>
           {isAdmin && (<>
@@ -69,6 +70,12 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             </NavLink>
           )}
           </>)}
+          {canSeeMonitoring && (
+            <NavLink to="/admin/monitoring" onClick={onNavigate} className={wrapLinkClass}>
+              <Activity size={18} className="mt-0.5 shrink-0" />
+              <span className="flex-1 leading-snug">Monitoring</span>
+            </NavLink>
+          )}
           {canSeeAudit && (
             <NavLink to="/admin/audit" onClick={onNavigate} className={wrapLinkClass}>
               <FileClock size={18} className="mt-0.5 shrink-0" />

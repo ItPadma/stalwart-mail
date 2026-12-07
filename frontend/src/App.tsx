@@ -1,10 +1,13 @@
 import { useEffect, type ReactNode } from 'react'
 import { useAuth } from 'react-oidc-context'
-import { Navigate, Route, Routes } from 'react-router'
+import { Navigate, Route, Routes, useLocation } from 'react-router'
 import { BRAND } from './config'
+import RecoveryPrompt from './components/RecoveryPrompt'
 import { ConfirmProvider } from './hooks/useConfirm'
 import { NoticeProvider } from './hooks/useNotice'
+import AccountSecurityPage from './pages/AccountSecurityPage'
 import AdminAuditPage from './pages/AdminAuditPage'
+import AdminMonitoringPage from './pages/AdminMonitoringPage'
 import AdminBackupsPage from './pages/AdminBackupsPage'
 import AdminQuarantinePage from './pages/AdminQuarantinePage'
 import AdminSharedPage from './pages/AdminSharedPage'
@@ -12,6 +15,7 @@ import AdminStaffPage from './pages/AdminStaffPage'
 import ComposePage from './pages/ComposePage'
 import MailPage from './pages/MailPage'
 import SearchPage from './pages/SearchPage'
+import { ForgotPasswordPage, ResetPasswordPage } from './pages/PasswordPages'
 
 // Blue screen with the logo, used while signing in (looks like the login page)
 function BrandScreen({ children }: { children: ReactNode }) {
@@ -26,15 +30,29 @@ function BrandScreen({ children }: { children: ReactNode }) {
   )
 }
 
+// Pages that work without signing in (the person can't sign in: forgot password)
+const PUBLIC = ['/forgot-password', '/reset-password']
+
 export default function App() {
   const auth = useAuth()
-  const needsLogin = !auth.isLoading && !auth.isAuthenticated && !auth.error && !auth.activeNavigator
+  const { pathname } = useLocation()
+  const isPublic = PUBLIC.includes(pathname.replace(/\/+$/, ''))
+  const needsLogin = !isPublic && !auth.isLoading && !auth.isAuthenticated && !auth.error && !auth.activeNavigator
 
   // Go straight to the login page (no extra "Sign in" click)
   useEffect(() => {
     if (needsLogin) auth.signinRedirect()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [needsLogin])
+
+  if (isPublic) {
+    return (
+      <Routes>
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
+      </Routes>
+    )
+  }
 
   if (auth.error) {
     return (
@@ -71,8 +89,11 @@ export default function App() {
         <Route path="/admin/quarantine" element={<AdminQuarantinePage />} />
         <Route path="/admin/backups" element={<AdminBackupsPage />} />
         <Route path="/admin/audit" element={<AdminAuditPage />} />
+        <Route path="/admin/monitoring" element={<AdminMonitoringPage />} />
+        <Route path="/settings/security" element={<AccountSecurityPage />} />
         <Route path="*" element={<Navigate to="/mail/inbox" replace />} />
       </Routes>
+      <RecoveryPrompt />
       </ConfirmProvider>
     </NoticeProvider>
   )

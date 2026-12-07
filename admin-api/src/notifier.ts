@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { cfg, ROLES } from './config.js'
 import { kc } from './keycloak.js'
 import { readSettings, readStatus, type BackupRun } from './routes/backups.js'
+import { alertBackupFailed } from './monitor.js'
 import { accountForAddress, importToInbox } from './stalwart.js'
 
 // Backup notifications, delivered straight into every super admin's Inbox (no SMTP, so never in Spam).
@@ -79,6 +80,11 @@ export async function checkBackups() {
 
   // Alert: every failed backup, right away
   for (const r of history.filter((h) => !h.ok && !seen.has(h.id)).reverse()) {
+    // Telegram: to whoever is ticked for "Backup failed" in Admin › Monitoring (independent of the email switch)
+    await alertBackupFailed(
+      `${type(r)} on ${r.startedAt.replace('T', ' ')}\n` +
+        (r.results?.length ? r.results.filter((x) => !x.ok).map((x) => `${x.name}: ${x.error ?? 'failed'}`).join('\n') : (r.error ?? 'unknown reason')),
+    ).catch((e) => console.error('telegram backup alert:', e))
     if (settings.notify.alert) {
       await send(
         `Backup FAILED (${type(r)})`,

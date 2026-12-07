@@ -8,8 +8,12 @@ import { cleanup } from './quarantine.js'
 import { checkBackups } from './notifier.js'
 import { backups } from './routes/backups.js'
 import { auditLog } from './routes/audit.js'
+import { monitoring } from './routes/monitoring.js'
+import { startMonitor } from './monitor.js'
 import { shared } from './routes/shared.js'
 import { staff } from './routes/staff.js'
+import { password } from './routes/password.js'
+import { account } from './routes/account.js'
 
 const app = express()
 app.disable('x-powered-by')
@@ -26,10 +30,14 @@ app.get('/admin-api/export/:token', downloadExport)
 
 // (/admin-api/mta-hook above: Stalwart asks here about senders and scans; protected by MTA_HOOK_SECRET)
 
+// Forgot password: no login (the person can't sign in); rate-limited, never says whether an account exists
+app.use('/admin-api/public', password)
+
 // Everything else needs a valid admin login
 const api = express.Router()
 api.use(authenticate)
 api.get('/me', (_req, res) => res.json(res.locals.admin))
+api.use('/account', account) // any signed-in person: their own recovery email
 api.post('/mail/can-send', canSend) // any signed-in staff member: only answers allowed / not allowed
 api.post('/mail/scan', express.raw({ type: '*/*', limit: '40mb' }), scanUpload) // attach in Compose: virus check first
 api.get('/mail/held-types', heldTypes)
@@ -38,6 +46,7 @@ api.use('/shared', shared)
 api.use('/quarantine', quarantine)
 api.use('/backups', backups)
 api.use('/audit', auditLog)
+api.use('/monitoring', monitoring)
 app.use('/admin-api', api)
 
 // Errors: log the details, send a short message
@@ -52,5 +61,8 @@ void cleanup()
 
 // Backup notifications: check the server's backup status every minute
 setInterval(() => void checkBackups().catch((e) => console.error('backup notify:', e)), 60_000)
+
+// Monitoring: checks every minute, Telegram alerts (Admin › Monitoring)
+startMonitor()
 
 app.listen(cfg.port, () => console.log(`admin-api listening on :${cfg.port}`))

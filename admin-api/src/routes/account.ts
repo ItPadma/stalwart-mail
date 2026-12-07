@@ -1,0 +1,59 @@
+import { Router } from 'express'
+import { z } from 'zod'
+import { audit } from '../audit.js'
+import type { Admin } from '../auth.js'
+import { cfg } from '../config.js'
+import { allow, checkCode, dropCode, EMAIL, mask, newCode, recoveryOf, sendSystemMail, setRecoveryEmail, userById } from '../security.js'
+
+// Settings › Account security, for every signed-in person (their own account only):
+//   GET    /account/security                -> recovery email
+//   POST   /account/recovery-email { email } -> 6-digit code sent to that address
+//   POST   /account/recovery-email/verify { code } -> saved
+//   DELETE /account/recovery-email          -> removed
+export const account = Router()
+const me = (res: { locals: Record<string, unknown> }) => res.locals.admin as Admin
+
+account.get('/security', async (_req, res) => {
+  const u = await userById(me(res).id)
+  res.json({ recoveryEmail: recoveryOf(u) })
+})
+
+account.post('/recovery-email', async (req, res) => {
+  const body = z.object({ email: z.string().trim().toLowerCase().max(200) }).safeParse(req.body)
+  if (!body.success || !EMAIL.test(body.data.email)) return res.status(400).json({ error: 'Type a valid email address.' })
+  if (!cfg.allowInternalRecovery && body.data.email.endsWith(`@${cfg.mailDomain}`))
+    return res.status(400).json({ error: `Use a personal address (e.g. Gmail), not a @${cfg.mailDomain} one: you need it when you can't sign in here.` })
+  if (!allow(`code:${me(res).id}`, 5, 3600_000)) return res.status(429).json({ error: 'Too many codes sent. Try again in an hour.' })
+  const code = await newCode(me(res).id, body.data.email)
+  try {
+    await sendSystemMail(
+      body.data.email,
+      `Your confirmation code: ${code}`,
+      [`Your code to confirm this recovery email for ${me(res).email} is:`, '', `    ${code}`, '', 'It works for 15 minutes.', "Didn't ask for this? Ignore this email."].join('\n'),
+    )
+  } catch (e) {
+    return res.status(502).json({ error: `The code could not be sent: ${e instanceof Error ? e.message : String(e)}` })
+  }
+  res.json({ ok: true, sentTo: mask(body.data.email) })
+})
+
+account.post('/recovery-email/verify', async (req, res) => {
+  const body = z.object({ code: z.string().trim().regex(/^\d{6}$/) }).safeParse(req.body)
+  if (!body.success) return res.status(400).json({ error: 'Type the 6 digits from the email.' })
+  const r = await checkCode(me(res).id, body.data.code)
+  if ('error' in r) return res.status(400).json({ error: r.error })
+  try {
+    await setRecoveryEmail(me(res).id, r.email)
+    await dropCode(me(res).id)
+  } catch (e) {
+    return res.status(500).json({ error: e instanceof Error ? e.message : String(e) })
+  }
+  await audit(me(res), 'account.recoveryEmail.set', me(res).email, 'ok', `Set their recovery email to ${mask(r.email)}`)
+  res.json({ ok: true, recoveryEmail: r.email })
+})
+
+account.delete('/recovery-email', async (_req, res) => {
+  await setRecoveryEmail(me(res).id, null)
+  await audit(me(res), 'account.recoveryEmail.remove', me(res).email, 'ok', 'Removed their recovery email')
+  res.json({ ok: true })
+})
