@@ -69,6 +69,12 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
               <span className="flex-1 leading-snug">Backups</span>
             </NavLink>
           )}
+          {canSeeBackups && (
+            <NavLink to="/admin/archive" onClick={onNavigate} className={wrapLinkClass}>
+              <Archive size={18} className="mt-0.5 shrink-0" />
+              <span className="flex-1 leading-snug">Archive</span>
+            </NavLink>
+          )}
           </>)}
           {canSeeMonitoring && (
             <NavLink to="/admin/monitoring" onClick={onNavigate} className={wrapLinkClass}>

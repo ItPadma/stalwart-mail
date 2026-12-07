@@ -405,3 +405,78 @@ export async function userAccountId(username: string): Promise<string | null> {
   const name = username.toLowerCase()
   return (await listAccounts()).find((a) => a.name.toLowerCase() === name)?.id ?? null
 }
+
+// ---------------------------------------------------------------- archive (Admin › Archive)
+// Old mail leaves the mailbox only after its file is written and checked (see archive/engine.ts).
+export type ArchiveCandidate = {
+  id: string
+  blobId: string
+  mailboxIds: Record<string, boolean>
+  receivedAt: string
+  subject: string | null
+  from: { name?: string | null; email?: string | null }[] | null
+  to: { name?: string | null; email?: string | null }[] | null
+  cc: { name?: string | null; email?: string | null }[] | null
+  size: number
+  hasAttachment: boolean
+}
+export type MailboxInfo = { id: string; name: string; parentId: string | null; role: string | null }
+
+export async function mailboxList(accountId: string): Promise<MailboxInfo[]> {
+  const res = await mailCall([['Mailbox/get', { accountId, properties: ['name', 'parentId', 'role'] }, 'm']])
+  return res[0][1].list
+}
+
+// Emails received before `before`, oldest first, not only in Trash/Spam, never ones restored from the archive
+export async function oldEmails(accountId: string, before: string, skipMailboxes: string[], position: number, limit = 25): Promise<ArchiveCandidate[]> {
+  const conditions: Record<string, unknown>[] = [{ before }, { notKeyword: '$restored' }]
+  if (skipMailboxes.length) conditions.push({ inMailboxOtherThan: skipMailboxes })
+  const res = await mailCall([
+    ['Email/query', { accountId, filter: { operator: 'AND', conditions }, sort: [{ property: 'receivedAt', isAscending: true }], position, limit }, 'q'],
+    [
+      'Email/get',
+      {
+        accountId,
+        '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' },
+        properties: ['blobId', 'mailboxIds', 'receivedAt', 'subject', 'from', 'to', 'cc', 'size', 'hasAttachment'],
+      },
+      'g',
+    ],
+  ])
+  return res[1][1].list
+}
+
+export async function rawBuffer(accountId: string, blobId: string): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  for await (const c of await rawMessage(accountId, blobId)) chunks.push(Buffer.from(c))
+  return Buffer.concat(chunks)
+}
+
+export async function destroyEmails(accountId: string, ids: string[]) {
+  if (ids.length) await mailCall([['Email/set', { accountId, destroy: ids }, 'd']])
+}
+
+// Restore: back into the folder it came from ("Projects/2024"); if that folder is gone, into "Restored".
+// Marked $restored so the next archive run leaves it in the mailbox.
+export async function restoreEmail(accountId: string, raw: Buffer, receivedAt: string, folderPath: string) {
+  const boxes = await mailboxList(accountId)
+  const byId = new Map(boxes.map((m) => [m.id, m]))
+  const pathOf = (m: MailboxInfo): string => {
+    const own = (m.role && ROLE_NAME[m.role]) || m.name
+    const parent = m.parentId ? byId.get(m.parentId) : undefined
+    return parent ? `${pathOf(parent)}/${own}` : own
+  }
+  const found = boxes.find((m) => pathOf(m).toLowerCase() === folderPath.toLowerCase())?.id
+  let target = found
+  if (!target) {
+    target = boxes.find((m) => !m.parentId && m.name === 'Restored')?.id
+    if (!target) {
+      const made = await mailCall([['Mailbox/set', { accountId, create: { r1: { name: 'Restored', parentId: null } } }, 'c']])
+      target = made[0][1]?.created?.r1?.id as string | undefined
+      if (!target) throw new Error('Could not create the "Restored" folder')
+    }
+  }
+  const blobId = await uploadRaw(accountId, raw)
+  await mailCall([['Email/import', { accountId, emails: { e1: { blobId, mailboxIds: { [target]: true }, keywords: { $seen: true, $restored: true }, receivedAt } } }, 'i']])
+  return found ? folderPath : 'Restored'
+}

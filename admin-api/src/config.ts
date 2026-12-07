@@ -36,6 +36,18 @@ export const cfg = {
   allowInternalRecovery: process.env.ALLOW_INTERNAL_RECOVERY === 'true',
   // App passwords: the server name shown in the setup info for phones / Outlook (IMAP + SMTP)
   mailHost: process.env.MAIL_HOST ?? `mail.${process.env.MAIL_DOMAIN ?? 'company.test'}`,
+  // Archive (Admin › Archive): locations are folders typed on the Archive page (name + path), like backup locations.
+  // admin-api runs in Docker, so a path must be inside one of the allowed parent folders, each mounted in
+  // docker-compose at the SAME path (- /mnt:/mnt). archiveRoot (the built-in ./archive-locations) is always allowed.
+  archiveRoot: process.env.ARCHIVE_ROOT ?? '/archive-locations',
+  archiveAllowedPaths: [
+    ...new Set([process.env.ARCHIVE_ROOT ?? '/archive-locations', ...(process.env.ARCHIVE_ALLOWED_PATHS ?? '/mnt').split(',').map((p) => p.trim().replace(/\/+$/, '')).filter(Boolean)]),
+  ],
+  // First-time default location (only used until locations are saved on the Archive page)
+  archiveDefaultPath: process.env.ARCHIVE_DEFAULT_PATH ?? `${process.env.ARCHIVE_ROOT ?? '/archive-locations'}/local`,
+  archiveDatabaseUrl: process.env.ARCHIVE_DATABASE_URL ?? '',
+  // Laptop testing only: archive mail older than N days instead of the years chosen on the page. Never on the live server.
+  archiveAfterDays: Number(process.env.ARCHIVE_AFTER_DAYS ?? 0) || null,
   // Monitoring (Admin › Monitoring)
   telegramToken: process.env.TELEGRAM_BOT_TOKEN ?? '', // from @BotFather; empty = no Telegram messages
   monitorDisks: process.env.MONITOR_DISKS ?? 'Mail data=/data,Backups=/backup', // label=path inside this container

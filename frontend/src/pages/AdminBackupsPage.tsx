@@ -10,6 +10,7 @@ import Switch from '../components/Switch'
 import { useConfirm } from '../hooks/useConfirm'
 import { useNotice } from '../hooks/useNotice'
 import { useRoles } from '../hooks/useRoles'
+import { overlapLines } from '../utils/schedule'
 
 // Admin › Backups. The backups run on the server (systemd timer + infra/backup/runner.py); this page
 // shows their status and edits their settings. Every settings change shows its consequences and needs
@@ -152,6 +153,8 @@ export default function AdminBackupsPage() {
   const { notify, fail } = useNotice()
   const confirm = useConfirm()
   const { data, isLoading, error } = useQuery({ queryKey: ['admin', 'backups'], queryFn: () => adminApi.backupInfo(getToken()), refetchInterval: 15_000 })
+  // Archive time: a schedule change that now overlaps it gets a warning (super admin)
+  const { data: archiveInfo } = useQuery({ queryKey: ['admin', 'archive'], queryFn: () => adminApi.archiveInfo(getToken()), enabled: isSuper, retry: false })
   const [busy, setBusy] = useState(false)
   const [review, setReview] = useState<{ title: string; changes: string[]; check: string; confirmText: string; run: () => Promise<unknown> } | null>(null)
   const [editing, setEditing] = useState<BackupLocation | 'new' | null>(null)
@@ -308,7 +311,13 @@ export default function AdminBackupsPage() {
 
               {/* ---------- Schedule ---------- */}
               {full && <ScheduleCard settings={full} busy={busy} onSave={(next, changes) =>
-                setReview({ title: 'Change the backup schedule?', changes, check: 'I understand the consequences.', confirmText: 'Save schedule', run: () => saveSettings(next, 'Schedule saved') })
+                setReview({
+                  title: 'Change the backup schedule?',
+                  changes: [...changes, ...(archiveInfo?.settings.active ? overlapLines(archiveInfo.settings.runAt, next.schedule) : [])],
+                  check: 'I understand the consequences.',
+                  confirmText: 'Save schedule',
+                  run: () => saveSettings(next, 'Schedule saved'),
+                })
               } />}
 
               {/* ---------- Locations ---------- */}
@@ -805,12 +814,14 @@ function LocationDialog({
 
 // ---------------------------------------------------------------- Consequences + "I understand"
 
-function ReviewDialog({
+export type Review = { title: string; changes: string[]; check: string; confirmText: string; run: () => Promise<unknown> }
+// (also used by Admin › Archive)
+export function ReviewDialog({
   review,
   busy,
   onClose,
 }: {
-  review: { title: string; changes: string[]; check: string; confirmText: string; run: () => Promise<unknown> } | null
+  review: Review | null
   busy: boolean
   onClose: () => void
 }) {

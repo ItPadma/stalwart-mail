@@ -19,6 +19,7 @@ const AREA: Record<string, string> = {
   scan: 'security',
   backup: 'backups',
   monitor: 'monitoring',
+  archive: 'archive',
   account: 'staff',
   password: 'staff',
 }

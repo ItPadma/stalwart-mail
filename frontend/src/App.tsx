@@ -6,6 +6,7 @@ import RecoveryPrompt from './components/RecoveryPrompt'
 import { ConfirmProvider } from './hooks/useConfirm'
 import { NoticeProvider } from './hooks/useNotice'
 import AccountSecurityPage from './pages/AccountSecurityPage'
+import AdminArchivePage from './pages/AdminArchivePage'
 import AdminAuditPage from './pages/AdminAuditPage'
 import AdminMonitoringPage from './pages/AdminMonitoringPage'
 import AdminBackupsPage from './pages/AdminBackupsPage'
@@ -88,6 +89,7 @@ export default function App() {
         <Route path="/admin/shared" element={<AdminSharedPage />} />
         <Route path="/admin/quarantine" element={<AdminQuarantinePage />} />
         <Route path="/admin/backups" element={<AdminBackupsPage />} />
+        <Route path="/admin/archive" element={<AdminArchivePage />} />
         <Route path="/admin/audit" element={<AdminAuditPage />} />
         <Route path="/admin/monitoring" element={<AdminMonitoringPage />} />
         <Route path="/settings/security" element={<AccountSecurityPage />} />

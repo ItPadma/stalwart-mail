@@ -46,6 +46,7 @@ export const ALERTS = [
   { id: 'ram', name: 'Memory high', rule: 'Over 90% for 10 minutes', forMinutes: 10 },
   { id: 'cpu', name: 'Processor busy', rule: 'Over 90% for 10 minutes', forMinutes: 10 },
   { id: 'backup', name: 'Backup failed', rule: 'Every failed backup', forMinutes: 0 },
+  { id: 'archive', name: 'Archive problem', rule: 'A failed archive run or copy', forMinutes: 0 },
 ] as const
 export type AlertId = (typeof ALERTS)[number]['id']
 const DISK_LIMIT = 85
@@ -193,7 +194,7 @@ async function measure(): Promise<Snapshot> {
 }
 
 // Is each alert's condition true right now? (null = can't tell: no change)
-function problems(s: Snapshot): Record<Exclude<AlertId, 'backup'>, string | null | undefined> {
+function problems(s: Snapshot): Record<Exclude<AlertId, 'backup' | 'archive'>, string | null | undefined> {
   const gb = (b: number) => `${(b / 1024 ** 3).toFixed(1)} GB`
   const full = s.disks.filter((d) => d.usedPct >= DISK_LIMIT)
   const down = s.services.filter((x) => !x.ok)
@@ -252,6 +253,9 @@ async function deliver(alertId: AlertId, text: string) {
 // Called by the backup notifier for every failed backup
 export const alertBackupFailed = (text: string) => deliver('backup', `🔴 Backup failed\n${text}\n\n${cfg.mailDomain} mail server`)
 
+// Called by the archive for a failed run / copy, or a location that can't be used
+export const alertArchive = (text: string) => deliver('archive', `🟠 Archive problem\n${text}\n\n${cfg.mailDomain} mail server`)
+
 // New chats: someone sent /start (or the bot was added to a group). They wait for a super admin.
 async function pollTelegram(state: State) {
   if (!cfg.telegramToken) return
@@ -285,7 +289,7 @@ async function tick() {
   last = s
   const now = new Date()
   for (const a of ALERTS) {
-    if (a.id === 'backup') continue // event-based (notifier)
+    if (a.id === 'backup' || a.id === 'archive') continue // event-based (backup notifier, archive engine)
     const p = problems(s)[a.id]
     if (p === undefined) continue // couldn't measure: keep the state
     const cur = state.alerts[a.id] ?? { status: 'ok', since: null, lastSent: null, detail: '' }

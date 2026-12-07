@@ -80,10 +80,15 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
       ALLOW_INTERNAL_RECOVERY: ${ALLOW_INTERNAL_RECOVERY:-false}
       PUBLIC_WEB_URL: ${PUBLIC_WEB_URL}
+      ARCHIVE_DATABASE_URL: postgres://mail_archive:${ARCHIVE_DB_PASSWORD}@postgres:5432/mail_archive
+      ARCHIVE_AFTER_DAYS: ${ARCHIVE_AFTER_DAYS:-}
+      ARCHIVE_ALLOWED_PATHS: /mnt
     volumes:
       - admin-audit:/data
       - ./nginx/certs/ca.crt:/certs/ca.crt:ro          # ← new: trust our test CA
       - ./backup:/backup                               # backup settings + status (Admin › Backups)
+      - ./archive-locations:/archive-locations
+      - /mnt:/mnt
     depends_on: [keycloak, stalwart, clamav]
 
   nginx:

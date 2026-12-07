@@ -11,7 +11,7 @@ whether a backup is due, using settings.json (edited in Admin > Backups):
 Each LOCATION receives only the types ticked for it (quick / nightly / weekly / monthly / yearly / manual) and has its own
 "Saved backups limit". Results go to status.json (admin page + notifications) and logs/YYYY-MM-DD.log.
 
-What is saved: both Postgres databases (Stalwart + Keycloak), the Stalwart data and config volumes,
+What is saved: the Postgres databases (Stalwart, Keycloak, archive index), the Stalwart data and config volumes,
 the admin-api volume (audit log, sender rules, quarantine) and these backup settings. Encrypted by
 restic with RESTIC_PASSWORD from infra/.env.
 """
@@ -36,6 +36,8 @@ LOGS = BASE / "logs"
 CHECK = BASE / "location-check.json"           # folder check per location (shown on the admin page)
 KEPT = BASE / "kept.json"                       # which backups the limit keeps, and as what (History labels)
 CLEANUP = BASE / "cleanup.json"                 # when each location last applied its Saved backups limit
+ARCHIVE_RUNNING = BASE / "archive-running.json" # written every 30 s by the mail archive (admin-api) while it works
+BACKUP_WAITING = BASE / "backup-waiting.json"   # "a backup is due": the archive pauses, then this backup runs
 
 DEFAULT_KEEP = {"interval": 6, "daily": 7, "weekly": 4, "monthly": 12, "yearly": 0}
 DEFAULTS = {
@@ -163,12 +165,22 @@ def is_day(t, sch, d):
     return (d.month, d.day) == ((1, 1) if sch["yearlyDay"] == "jan1" else (12, 31))
 
 
-def due(s, status, now):
+def archive_running():
+    """The mail archive is moving mail right now (its heartbeat file is less than 3 minutes old)."""
+    try:
+        return time.time() - ARCHIVE_RUNNING.stat().st_mtime < 180
+    except FileNotFoundError:
+        return False
+
+
+def due(s, status, now, consume=True):
     """Returns (reason, kind, requestedBy, covers) or None. covers = every plan this one backup counts for.
-    reason: scheduled | nightly (= Daily) | weekly | monthly | yearly | manual; kind: quick | full (mail paused)."""
+    reason: scheduled | nightly (= Daily) | weekly | monthly | yearly | manual; kind: quick | full (mail paused).
+    consume=False only looks (a "Back up now" request stays for the next try)."""
     req = load_json(RUN_NOW, None)
     if req:
-        RUN_NOW.unlink(missing_ok=True)
+        if consume:
+            RUN_NOW.unlink(missing_ok=True)
         return ("manual", "full" if req.get("kind") == "full" else "quick", req.get("requestedBy", "admin page"), ["manual"])
     history = status.get("history", [])
     # After a failure, wait 30 minutes before trying again (no pause/alert storm every 5 minutes)
@@ -215,7 +227,7 @@ def prepare(s, kind, staging, log):
     staging.mkdir(parents=True)
     # Databases: dumped live (Postgres gives a consistent copy without stopping anything).
     # Uncompressed (-Z 0): much faster, and restic compresses and de-duplicates it better.
-    for db in ("stalwart", "keycloak"):
+    for db in ("stalwart", "keycloak", "mail_archive"):   # mail_archive = the archive's search index (Admin > Archive)
         with (staging / f"{db}-db.dump").open("wb") as f:
             run(["docker", "compose", "exec", "-T", "postgres", "pg_dump", "-U", "stalwart", "-d", db, "-Fc", "-Z", "0"], log, stdout=f)
     paused = False
@@ -422,7 +434,15 @@ def main():
     s = settings()
     status = load_json(STATUS, {"history": []})
     now = dt.datetime.now()
+    if not due(s, status, now, consume=False):
+        return
+    # Never at the same time as the mail archive: leave a note so it pauses, and start at the next check (<= 5 min)
+    if archive_running():
+        BACKUP_WAITING.write_text(json.dumps({"since": now.isoformat(timespec="seconds")}))
+        os.chmod(BACKUP_WAITING, 0o664)
+        return
     decision = due(s, status, now)
+    BACKUP_WAITING.unlink(missing_ok=True)
     if not decision:
         return
     reason, kind, by, covers = decision

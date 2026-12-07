@@ -142,6 +142,76 @@ export type SharedMailbox = {
 }
 export type TeamList = { id: string; name: string; email: string; description: string; recipients: string[]; everyone: boolean; senders: string[] }
 
+// ---------------------------------------------------------------- Admin › Archive
+export type ArchiveSettings = { active: boolean; location: string; runAt: string; ageYears: number; retentionYears: number } // location = id
+export type ArchiveLocation = { id: string; name: string; path: string; status: 'ok' | 'missing' | 'readonly'; detail?: string; freeBytes: number | null; totalBytes: number | null }
+export type ArchiveRun = {
+  id: string
+  by: string
+  startedAt: string
+  endedAt?: string
+  status: 'running' | 'waiting' | 'done' | 'stopped' | 'failed'
+  note?: string
+  archived: number
+  failed: number
+  bytes: number
+  deleted: number
+  lastError?: string
+}
+export type ArchiveCopy = {
+  id: string
+  from: string
+  to: string
+  by: string
+  phase: 'checking' | 'question' | 'copying' | 'waiting' | 'done' | 'failed' | 'cancelled'
+  startedAt: string
+  endedAt?: string
+  total: number
+  checked: number
+  identical: number
+  conflicts: number
+  toCopy: number
+  copied: number
+  replaced: number
+  kept: number
+  skipped: number
+  failed: number
+  choice?: 'replace' | 'keep' | 'skip'
+  error?: string
+}
+export type ArchiveInfo = {
+  settings: ArchiveSettings
+  choices: { times: string[]; ages: number[]; retentions: number[] }
+  locations: ArchiveLocation[]
+  allowedPaths: string[]
+  running: boolean
+  stopping: boolean // Stop was pressed, finishing the current email
+  current: ArchiveRun | null
+  history: ArchiveRun[]
+  copy: ArchiveCopy | null // in progress
+  copyHistory: ArchiveCopy[] // last 10, newest first
+  totals: { count: number; bytes: number; oldest: string | null; newest: string | null }
+  mailboxes: string[]
+  dbError: string | null
+  testDays: number | null
+  backupSchedule: { intervalHours: number; nightlyAt: string; weeklyAt: string; monthlyAt: string; yearlyAt: string } | null
+}
+export type ArchivedEmail = {
+  id: number
+  mailbox: string
+  folder: string
+  from: string
+  to: string
+  subject: string
+  receivedAt: string
+  archivedAt: string
+  size: number
+  hasAttachment: boolean
+  restoredAt: string | null
+  restoredBy: string | null
+}
+export type ArchiveSearch = { q?: string; mailbox?: string; from?: string; to?: string; page?: number; limit?: number }
+
 async function request<T>(token: string, path: string, init?: RequestInit): Promise<T> {
   let r: Response
   try {
@@ -225,6 +295,33 @@ export const adminApi = {
   enable: (token: string, id: string) => request<{ ok: true }>(token, `/staff/${id}/enable`, { method: 'POST' }),
   leaver: (token: string, id: string) => request<{ ok: true }>(token, `/staff/${id}/leaver`, { method: 'POST' }),
   reactivate: (token: string, id: string) => request<CreatedStaff>(token, `/staff/${id}/reactivate`, { method: 'POST' }),
+  archiveInfo: (token: string) => request<ArchiveInfo>(token, '/archive'),
+  saveArchiveSettings: (token: string, settings: ArchiveSettings) => request<{ ok: true }>(token, '/archive/settings', { method: 'PUT', body: JSON.stringify(settings) }),
+  runArchive: (token: string) => request<ArchiveRun>(token, '/archive/run', { method: 'POST' }),
+  stopArchive: (token: string) => request<{ ok: true }>(token, '/archive/stop', { method: 'POST' }),
+  searchArchive: (token: string, p: ArchiveSearch) => {
+    const qs = new URLSearchParams(Object.entries(p).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]))
+    return request<{ total: number; page: number; limit: number; list: ArchivedEmail[] }>(token, `/archive/search?${qs}`)
+  },
+  archivedEmail: (token: string, id: number) => request<ArchivedEmail & { text: string; attachments: string[] }>(token, `/archive/emails/${id}`),
+  archivedEml: async (token: string, id: number) => {
+    const r = await fetch(`/admin-api/archive/emails/${id}/eml`, { headers: { Authorization: `Bearer ${token}` } })
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `Download failed: ${r.status}`)
+    return r.blob()
+  },
+  restoreArchived: (token: string, ids: number[]) =>
+    request<{ restored: number; failed: number; errors: string[] }>(token, '/archive/restore', { method: 'POST', body: JSON.stringify({ ids }) }),
+  archiveExport: (token: string, body: { ids?: number[]; q?: string; mailbox?: string; from?: string; to?: string }) =>
+    request<{ url: string }>(token, '/archive/export', { method: 'POST', body: JSON.stringify(body) }),
+  startArchiveCopy: (token: string, from: string, to: string) => request<ArchiveCopy>(token, '/archive/copy', { method: 'POST', body: JSON.stringify({ from, to }) }),
+  answerArchiveCopy: (token: string, choice: 'replace' | 'keep' | 'skip' | 'cancel') =>
+    request<{ ok: true }>(token, '/archive/copy/answer', { method: 'POST', body: JSON.stringify({ choice }) }),
+  addArchiveLocation: (token: string, name: string, path: string) =>
+    request<ArchiveLocation>(token, '/archive/locations', { method: 'POST', body: JSON.stringify({ name, path }) }),
+  editArchiveLocation: (token: string, id: string, name: string, path: string) =>
+    request<{ id: string; name: string; path: string }>(token, `/archive/locations/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ name, path }) }),
+  removeArchiveLocation: (token: string, id: string) => request<{ ok: true }>(token, `/archive/locations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  cancelArchiveCopy: (token: string) => request<{ ok: true }>(token, '/archive/copy/cancel', { method: 'POST' }),
   exportLink: (token: string, id: string) => request<{ url: string }>(token, `/staff/${id}/export`, { method: 'POST' }),
   listShared: (token: string) => request<SharedMailbox[]>(token, '/shared/mailboxes'),
   createShared: (token: string, name: string, description: string) =>

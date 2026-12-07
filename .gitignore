@@ -7,6 +7,9 @@
 *.crt
 *.p12
 infra/nginx/certs/
+infra/archive-locations/
+infra/backup/archive-running.json
+infra/backup/backup-waiting.json
 
 # ===== Frontend (React + Vite) =====
 node_modules/

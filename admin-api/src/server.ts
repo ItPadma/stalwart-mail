@@ -14,6 +14,8 @@ import { shared } from './routes/shared.js'
 import { staff } from './routes/staff.js'
 import { password } from './routes/password.js'
 import { account } from './routes/account.js'
+import { archive, downloadArchiveExport } from './routes/archive.js'
+import { startArchiveScheduler } from './archive/engine.js'
 
 const app = express()
 app.disable('x-powered-by')
@@ -27,6 +29,7 @@ app.get('/admin-api/health', (_req, res) => res.json({ ok: true }))
 
 // Mailbox export download: protected by a one-time link instead of a login token (see routes/export.ts)
 app.get('/admin-api/export/:token', downloadExport)
+app.get('/admin-api/archive-export/:token', downloadArchiveExport) // Admin › Archive .zip, same one-time link idea
 
 // (/admin-api/mta-hook above: Stalwart asks here about senders and scans; protected by MTA_HOOK_SECRET)
 
@@ -47,6 +50,7 @@ api.use('/quarantine', quarantine)
 api.use('/backups', backups)
 api.use('/audit', auditLog)
 api.use('/monitoring', monitoring)
+api.use('/archive', archive)
 app.use('/admin-api', api)
 
 // Errors: log the details, send a short message
@@ -64,5 +68,8 @@ setInterval(() => void checkBackups().catch((e) => console.error('backup notify:
 
 // Monitoring: checks every minute, Telegram alerts (Admin › Monitoring)
 startMonitor()
+
+// Archive: nightly run at "Archive runs at" (Admin › Archive), never together with a backup
+void startArchiveScheduler().catch((e) => console.error('archive scheduler:', e))
 
 app.listen(cfg.port, () => console.log(`admin-api listening on :${cfg.port}`))
