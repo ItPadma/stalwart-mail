@@ -58,6 +58,7 @@ services:
       KC_HOSTNAME: https://auth.company.test   # the one public address
       KC_PROXY_HEADERS: xforwarded             # trust nginx's forwarded headers
       KC_HTTP_ENABLED: "true"                  # nginx talks plain HTTP inside Docker
+      MAIL_WEB_URL: ${PUBLIC_WEB_URL}
     depends_on:
       postgres:
         condition: service_healthy
@@ -76,6 +77,9 @@ services:
       STALWART_API_KEY: ${STALWART_API_KEY}
       NODE_EXTRA_CA_CERTS: /certs/ca.crt               # ← new: trust our test CA
       MTA_HOOK_SECRET: ${MTA_HOOK_SECRET}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      ALLOW_INTERNAL_RECOVERY: ${ALLOW_INTERNAL_RECOVERY:-false}
+      PUBLIC_WEB_URL: ${PUBLIC_WEB_URL}
     volumes:
       - admin-audit:/data
       - ./nginx/certs/ca.crt:/certs/ca.crt:ro          # ← new: trust our test CA
