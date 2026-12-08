@@ -1,0 +1,151 @@
+# Office mail – LIVE SERVER compose file.
+# Used because infra/.env has COMPOSE_FILE=docker-compose.prod.yml, so every `docker compose ...`
+# command (and the backup runner) uses this file. The laptop keeps docker-compose.yml.
+#
+# Images are locked to the exact builds tested on the laptop (git 10f1bee, 8 Dec 2026).
+# To update one: test on the laptop first, then change the tag AND the digest here.
+#
+# Data folders come from .env (STALWART_DIR, POSTGRES_DIR, ADMIN_API_DIR, ARCHIVE_DIR, BACKUP_DIR).
+# They can sit on the same disk or on different disks. scripts/prepare-server.sh creates them.
+
+name: infra   # the backup runner expects volume names like infra_stalwart-data
+
+services:
+  clamav:
+    image: clamav/clamav:1.5@sha256:cc5dfc094ba3afcec914ce00a860e9263d24ac6625131fc69c943cdd2bae5f56
+    restart: unless-stopped
+    environment:
+      FRESHCLAM_CHECKS: "6"
+    volumes:
+      - clamav-db:/var/lib/clamav
+      - ./clamav/clamd.conf:/etc/clamav/clamd.conf:ro
+
+  postgres:
+    image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: stalwart
+      POSTGRES_USER: stalwart
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # used only once, by postgres-init/01-databases.sh on the very first start
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      ARCHIVE_DB_PASSWORD: ${ARCHIVE_DB_PASSWORD}
+    volumes:
+      - pg-data:/var/lib/postgresql
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stalwart -d stalwart"]
+      interval: 5s
+      retries: 10
+
+  stalwart:
+    image: stalwartlabs/stalwart:v1@sha256:7e81ee9912eb3b45eee2e5b75c3c85b316162fdb88257c22a891506d19e4ffa2
+    init: true
+    restart: unless-stopped
+    # Emergency key (Runbook): uncomment, docker compose up -d stalwart, use, then comment again.
+    # environment:
+    #   STALWART_RECOVERY_ADMIN: admin:${STALWART_RECOVERY_PASSWORD}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "25:25"                 # incoming mail from the internet
+      - "465:465"               # sending from mail apps (SSL/TLS)
+      - "993:993"               # IMAP for mail apps (SSL/TLS)
+      - "127.0.0.1:8080:8080"   # setup wizard + emergency key, only through an SSH tunnel
+    volumes:
+      - stalwart-etc:/etc/stalwart
+      - stalwart-data:/var/lib/stalwart
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+    command: ["start", "--import-realm"]   # imports keycloak/import/*.json only if the realm does not exist yet
+    restart: unless-stopped
+    volumes:
+      - ./keycloak/office-mail-theme.jar:/opt/keycloak/providers/office-mail-theme.jar:ro
+      - ./keycloak/import:/opt/keycloak/data/import:ro      # the realm file, used once (Go-Live Guide)
+    environment:
+      # Temporary master admin (kept, as agreed). Used to sign in to https://auth.<domain>/admin
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      KC_HOSTNAME: https://auth.${DOMAIN}
+      KC_PROXY_HEADERS: xforwarded
+      KC_HTTP_ENABLED: "true"            # nginx talks plain HTTP to Keycloak inside Docker
+      KC_HEALTH_ENABLED: "true"
+      MAIL_WEB_URL: https://mail.${DOMAIN}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  admin-api:
+    build: ../admin-api
+    restart: unless-stopped
+    environment:
+      MAIL_DOMAIN: ${DOMAIN}
+      KEYCLOAK_URL: https://auth.${DOMAIN}
+      KEYCLOAK_REALM: company
+      KEYCLOAK_ISSUER: https://auth.${DOMAIN}/realms/company
+      KC_ADMIN_CLIENT_SECRET: ${KC_ADMIN_CLIENT_SECRET}
+      STALWART_URL: http://stalwart:8080
+      STALWART_API_KEY: ${STALWART_API_KEY}
+      MTA_HOOK_SECRET: ${MTA_HOOK_SECRET}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      PUBLIC_WEB_URL: https://mail.${DOMAIN}
+      SYSTEM_SENDER: noreply@${DOMAIN}
+      MAIL_HOST: mx.${DOMAIN}
+      ARCHIVE_DATABASE_URL: postgres://mail_archive:${ARCHIVE_DB_PASSWORD}@postgres:5432/mail_archive
+      ARCHIVE_ALLOWED_PATHS: /mnt
+      OFFICEBOX_TOKEN: ${OFFICEBOX_TOKEN}
+      OFFICE_TIME_ZONE: Asia/Jakarta
+      # one line per place to watch: label=folder inside this container
+      MONITOR_DISKS: "Mail data=/data,Backups=/watch/backups,Archive=/archive-locations,System disk=/backup"
+      # NOT here on purpose (laptop only): ALLOW_INTERNAL_RECOVERY, ARCHIVE_AFTER_DAYS, NODE_EXTRA_CA_CERTS
+    volumes:
+      - admin-audit:/data                          # audit log, sender rules, quarantine, monitoring
+      - ./backup:/backup                            # backup settings + status (Admin › Backups)
+      - archive:/archive-locations                  # the built-in "Local" archive location
+      - ${BACKUP_DIR}:/watch/backups:ro             # only to show free space on the Monitoring page
+      - /mnt:/mnt:rslave                            # extra disks and shares mounted later under /mnt
+    depends_on: [keycloak, stalwart, clamav]
+
+  nginx:
+    image: nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+    restart: unless-stopped
+    depends_on: [stalwart, keycloak, admin-api]
+    ports:
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN}
+      NGINX_ENVSUBST_FILTER: "^DOMAIN$"           # only ${DOMAIN} is replaced in the templates
+    volumes:
+      - ./nginx/templates:/etc/nginx/templates:ro   # rendered into /etc/nginx/conf.d at start
+      - ./nginx/prod:/etc/nginx/prod:ro              # Cloudflare IP list + who may open the Stalwart admin
+      - /etc/letsencrypt:/etc/letsencrypt:ro         # certificates (certbot on the host renews them)
+      - ../frontend/dist:/usr/share/nginx/mail:ro    # the built web app
+    networks:
+      default:
+        aliases:                 # containers reach these names directly (valid certificates, no detour)
+          - mail.${DOMAIN}
+          - auth.${DOMAIN}
+
+volumes:
+  clamav-db:                     # virus list, downloads again by itself
+  pg-data:
+    driver: local
+    driver_opts: { type: none, o: bind, device: "${POSTGRES_DIR}" }
+  stalwart-data:
+    driver: local
+    driver_opts: { type: none, o: bind, device: "${STALWART_DIR}/data" }
+  stalwart-etc:
+    driver: local
+    driver_opts: { type: none, o: bind, device: "${STALWART_DIR}/etc" }
+  admin-audit:
+    driver: local
+    driver_opts: { type: none, o: bind, device: "${ADMIN_API_DIR}" }
+  archive:
+    driver: local
+    driver_opts: { type: none, o: bind, device: "${ARCHIVE_DIR}" }

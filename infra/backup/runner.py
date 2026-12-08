@@ -46,6 +46,24 @@ ARCHIVE_PATHS = BASE / "archive-paths.json"     # the archive folders, written b
 ARCHIVE_RUNNING = BASE / "archive-running.json" # written every 30 s by the mail archive (admin-api) while it works
 BACKUP_WAITING = BASE / "backup-waiting.json"   # "a backup is due": the archive pauses, then this backup runs
 
+
+def _env(name, default=None):
+    """One value from infra/.env (live server: folders on the data disk). Missing file or name -> default."""
+    try:
+        for line in (INFRA / ".env").read_text().splitlines():
+            line = line.strip()
+            if line.startswith(name + "="):
+                return line.split("=", 1)[1].strip().strip('"').strip("'") or default
+    except OSError:
+        pass
+    return default
+
+
+# Laptop: ~/backups/... and infra/archive-locations. Live server: BACKUP_DIR, BACKUP_STAGING_DIR, ARCHIVE_DIR in .env.
+DEFAULT_REPO = str(Path(_env("BACKUP_DIR")) / "restic-repo") if _env("BACKUP_DIR") else str(Path.home() / "backups" / "restic-repo")
+STAGING_DIR = Path(_env("BACKUP_STAGING_DIR") or Path.home() / "backups" / "staging")
+ARCHIVE_HOST_DIR = Path(_env("ARCHIVE_DIR") or INFRA / "archive-locations")
+
 # 1 week: every periodic backup of the last 7 days (7 x 24 / 4 h = 42) + one daily backup for each of the last 7 days
 DEFAULT_KEEP = {"interval": 42, "daily": 7, "weekly": 0, "monthly": 0, "yearly": 0, "archive": 7, "manual": 3}
 DEFAULTS = {
@@ -58,7 +76,7 @@ DEFAULTS = {
                  "archiveAt": "03:00"},   # the archive backup: once a day, never stops mail
     "locations": [{
         "id": "local", "name": "Default backup", "isDefault": True,
-        "path": str(Path.home() / "backups" / "restic-repo"), "enabled": True,
+        "path": DEFAULT_REPO, "enabled": True,
         "use": {"quick": True, "nightly": True, "weekly": False, "monthly": False, "yearly": False, "manual": True, "archive": False},
         "keep": DEFAULT_KEEP,
     }],
@@ -429,13 +447,13 @@ def check_office(loc):
 
 
 def archive_folders():
-    """The archive locations as host folders. admin-api runs in Docker: its /archive-locations is infra/archive-locations
-    here; every other allowed path (/mnt/...) is mounted at the same path."""
+    """The archive locations as host folders. admin-api runs in Docker: its /archive-locations is ARCHIVE_DIR (live) or infra/archive-locations
+    (laptop) here; every other allowed path (/mnt/...) is mounted at the same path."""
     data = load_json(ARCHIVE_PATHS, {})
     out = []
     for p in data.get("paths", []):
         root = data.get("root", "/archive-locations")
-        out.append(str(INFRA / "archive-locations" / p[len(root) + 1:]) if p == root or p.startswith(root + "/") else p)
+        out.append(str(ARCHIVE_HOST_DIR / p[len(root) + 1:]) if p == root or p.startswith(root + "/") else p)
     return out
 
 
@@ -595,7 +613,7 @@ def main():
     status["running"] = entry
     save_json(STATUS, status)
     log(f"=== backup start: {' + '.join(covers)} / {kind} -> {', '.join(l['name'] for l in targets) or 'no location'}")
-    staging = Path.home() / "backups" / "staging"
+    staging = STAGING_DIR
     try:
         if not targets:
             raise RuntimeError(f"No location is switched on for {t} backups")

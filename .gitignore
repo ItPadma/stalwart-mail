@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+!infra/.env.production.example
 *.pem
 *.key
 *.crt
@@ -44,10 +45,16 @@ Thumbs.db
 desktop.ini
 
 # ===== Claude files (kept in their own repo) =====
-CLAUDE.mdinfra/backup/archive-paths.json
+CLAUDE.md
 __pycache__/
 infra/backup/archive-paths.json
 infra/backup/officebox-report.json
 infra/office-box/cleanup.env
 infra/office-box/cleanup-state.json
 infra/officebox-sim/
+
+# Live server (go-live package)
+infra/keycloak/
+infra/nginx/prod/cloudflare-realip.conf
+company-realm*.json
+infra/company-realm*.json

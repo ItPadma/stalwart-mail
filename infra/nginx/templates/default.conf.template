@@ -1,0 +1,154 @@
+# Office mail – LIVE nginx config. ${DOMAIN} is filled in from infra/.env when nginx starts.
+# Laptop: keeps nginx/conf/default.conf (not used here).
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+resolver 127.0.0.11 valid=10s ipv6=off;    # Docker's DNS, re-read every 10 s
+
+# Real visitor IP behind Cloudflare (list made by scripts/prepare-server.sh, refreshed monthly)
+include /etc/nginx/prod/cloudflare-realip.conf;
+real_ip_header CF-Connecting-IP;
+
+limit_req_zone $binary_remote_addr zone=kc_login:10m    rate=60r/m;
+limit_req_zone $binary_remote_addr zone=pw_public:10m   rate=10r/m;
+limit_req_status 429;
+
+ssl_certificate     /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
+ssl_certificate_key /etc/letsencrypt/live/${DOMAIN}/privkey.pem;
+ssl_protocols TLSv1.2 TLSv1.3;
+server_tokens off;
+
+# Unknown names (someone typing the IP): close the connection
+server {
+    listen 443 ssl default_server;
+    ssl_reject_handshake on;
+}
+
+# mail.<domain> → the web app, JMAP (Stalwart) and admin-api
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name mail.${DOMAIN};
+
+    client_max_body_size 500m;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+
+    set $adminapi http://admin-api:3000;
+    set $stalwart https://stalwart:443;
+
+    location /admin-api/public/ {
+        limit_req zone=pw_public burst=10 nodelay;
+        proxy_pass $adminapi;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    location /admin-api/ {
+        proxy_pass $adminapi;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    # Stalwart: only what the web app needs (its own admin panel is on mx.<domain>)
+    location ~ ^/(jmap|\.well-known/jmap) {
+        proxy_pass $stalwart;
+        proxy_ssl_server_name on;
+        proxy_ssl_name mx.${DOMAIN};
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_http_version 1.1;
+        proxy_set_header Host mx.${DOMAIN};
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_buffering off;
+    }
+
+    # The web app (built files). Every page path falls back to index.html.
+    root /usr/share/nginx/mail;
+    location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        try_files $uri =404;
+    }
+    location / {
+        add_header Cache-Control "no-cache";
+        try_files $uri /index.html;
+    }
+}
+
+# auth.<domain> → Keycloak
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name auth.${DOMAIN};
+
+    set $keycloak http://keycloak:8080;
+    proxy_buffer_size 128k;
+    proxy_buffers 4 256k;
+    proxy_busy_buffers_size 256k;
+
+    location /realms/company/login-actions/ {
+        limit_req zone=kc_login burst=30 nodelay;
+        proxy_pass $keycloak;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port 443;
+    }
+
+    # Keycloak's master-realm admin console: only from allowed IPs
+    location ~ ^/(admin|realms/master)/ {
+        include /etc/nginx/prod/admin-allow.conf;
+        proxy_pass $keycloak;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port 443;
+    }
+
+    location / {
+        proxy_pass $keycloak;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port 443;
+    }
+}
+
+# mx.<domain> (grey cloud, real IP) → Stalwart's own admin panel, allowed IPs only
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name mx.${DOMAIN};
+
+    include /etc/nginx/prod/admin-allow.conf;
+    client_max_body_size 50m;
+
+    set $stalwart https://stalwart:443;
+    location / {
+        proxy_pass $stalwart;
+        proxy_ssl_server_name on;
+        proxy_ssl_name mx.${DOMAIN};
+        # Not checked on purpose, for this admin door only: it must work before Stalwart has its
+        # Let's Encrypt certificate (first setup) and if a renewal ever fails (recovery). The hop is
+        # inside Docker; the visitor's own connection uses the Let's Encrypt certificate above.
+        proxy_ssl_verify off;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+    }
+}
