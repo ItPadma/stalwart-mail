@@ -8,6 +8,7 @@ Standard library only. Used by setup.sh; can also be run by hand.
   apply     server: make the server's settings match the export (only what differs)
   tls       server: Let's Encrypt for mx.<domain> through Cloudflare (DNS-01), DKIM records to Cloudflare
   apikey    server: create the admin-api key and print it
+  allow-docker  never block Docker's own addresses (host scripts, Nginx); unblocks them if blocked
   show      print one type, e.g.  show Jmap   (for checking and troubleshooting)
 
 Login: --token (API key, Bearer) or --user/--password (the recovery admin, Basic).
@@ -23,6 +24,8 @@ import urllib.request
 from pathlib import Path
 
 USING = ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"]
+# Never send local API calls through an HTTP proxy from the environment (WSL/Docker Desktop often set one)
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 # What we copy from the laptop, in the order it is applied. "S" = singleton, "O" = list of objects.
 # Order matters: OAuth clients and the web-app client id before the directory switch (Setup Guide Part 11).
@@ -38,7 +41,8 @@ TYPES = [
 # Also exported (read only), to learn shapes: DataStore (bootstrap), ApiKey (permissions of the admin-api key)
 SHAPES = ["DataStore", "ApiKey", "Domain", "AcmeProvider", "DnsServer"]
 NATURAL_KEYS = ["clientId", "extension", "name", "description", "url"]
-SERVER_SET = {"id", "createdAt", "updatedAt", "accountKey", "accountUri", "dnsZoneFile", "lastUsed", "secretHash"}
+SERVER_SET = {"id", "createdAt", "updatedAt", "accountKey", "accountUri", "dnsZoneFile", "lastUsed", "secretHash",
+              "webPushKey"}   # webPushKey: each server makes its own
 # Laptop .env values that must never travel: replaced by a placeholder on export, by the server's value on apply.
 SECRET_NAMES = ["MTA_HOOK_SECRET", "POSTGRES_PASSWORD", "STALWART_API_KEY", "STALWART_RECOVERY_PASSWORD",
                 "KC_ADMIN_CLIENT_SECRET", "TELEGRAM_BOT_TOKEN", "RESTIC_PASSWORD"]
@@ -58,12 +62,12 @@ class Api:
         else:
             sys.exit("No login: give --token or --user/--password")
 
-    def call(self, calls, retries=20):
+    def call(self, calls, retries=5):
         body = json.dumps({"using": USING, "methodCalls": calls}).encode()
         for attempt in range(retries):
             try:
                 req = urllib.request.Request(self.url, body, {"Authorization": self.auth, "Content-Type": "application/json"})
-                with urllib.request.urlopen(req, timeout=60) as r:
+                with OPENER.open(req, timeout=60) as r:
                     return json.load(r)["methodResponses"]
             except urllib.error.HTTPError as e:
                 text = e.read().decode(errors="replace")[:400]
@@ -71,7 +75,8 @@ class Api:
                     sys.exit(f"FIX  Stalwart refused the login ({e.code}). Recovery admin on? Right password/key?\n     {text}")
                 if attempt == retries - 1:
                     sys.exit(f"FIX  Stalwart answered {e.code}: {text}")
-            except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
+            except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as e:
+                last = e
                 if attempt == retries - 1:
                     sys.exit(f"FIX  cannot reach Stalwart at {self.url}: {e}")
             time.sleep(3)
@@ -82,8 +87,8 @@ class Api:
             return None, res
         return res, None
 
-    def get(self, typ):
-        res, err = self.one(f"x:{typ}/get", {"ids": None})
+    def get(self, typ, singleton=False):
+        res, err = self.one(f"x:{typ}/get", {"ids": ["singleton"] if singleton else None})
         if err:
             return None, err
         return res.get("list", []), None
@@ -144,7 +149,10 @@ def cmd_export(a):
         if typ in seen or typ == "Account":
             continue
         seen.add(typ)
-        res, err = api.one(f"x:{typ}/get", {"ids": ["singleton"] if kind == "S" else None, "includeSecrets": True})
+        args = {"ids": ["singleton"] if kind == "S" else None}
+        res, err = api.one(f"x:{typ}/get", {**args, "includeSecrets": True})
+        if err:
+            res, err = api.one(f"x:{typ}/get", args)
         if err:
             say(f"{typ}: not available on this version ({err.get('type')}) – skipped", "NOTE")
             continue
@@ -173,18 +181,20 @@ def cmd_bootstrap(a):
         shape = lst[0] if lst else {}
     store = {k: v for k, v in shape.items() if k not in SERVER_SET} or {"@type": "PostgreSql"}
     store.update({"host": "postgres", "port": 5432, "database": "stalwart", "authUsername": "stalwart"})
-    store = walk_str(store, lambda s: a.pg_password if s == "__POSTGRES_PASSWORD__" else s)
-    if a.pg_password not in json.dumps(store):          # no laptop shape: use the documented field
-        store["authSecret"] = a.pg_password
+    # Secrets are SecretKey objects: {"@type": "Value", "secret": "..."} (whatever the export showed)
+    store["authSecret"] = {"@type": "Value", "secret": a.pg_password}
     upd = {
         "defaultHostname": a.hostname, "defaultDomain": a.domain,
         "requestTlsCertificate": False, "generateDkimKeys": True,
-        "dataStore": store, "dnsServer": {"@type": "Manual"}, "publishMx": False,
+        "dataStore": store, "dnsServer": {"@type": "Manual"},
         "tracer": {"@type": "Log", "path": "/var/lib/stalwart/logs/"},
     }
-    res, err = api.set("Bootstrap", {"update": {"singleton": upd}})
-    if err or (res and res.get("notUpdated")):
-        problem = err or res.get("notUpdated")
+    # Optional fields this version refuses are left out by push(); the required ones are never refused silently
+    ok, info = push(api, "Bootstrap", {"update": {"singleton": upd}}, keep=("defaultHostname", "defaultDomain", "dataStore"))
+    if ok and isinstance(info, dict) and info.get("skipped"):
+        say(f"left at their defaults (not on this version): {', '.join(info['skipped'])}", "NOTE")
+    if not ok:
+        problem = info
         say(f"bootstrap refused: {json.dumps(problem)[:600]}", "FIX ")
         say("Fallback: finish the wizard by hand (Go-Live Guide Step 11), then run the next stage.", "    ")
         sys.exit(1)
@@ -229,25 +239,31 @@ def remap_ids(obj, idmap):
     return obj
 
 
-def push(api, typ, args):
-    """set with one retry without the properties the server refuses (read-only etc.)."""
-    res, err = api.set(typ, args)
-    if err:
-        return False, err
-    bad = (res.get("notUpdated") or {}) | (res.get("notCreated") or {})
-    if not bad:
-        return True, res
-    for oid, e in bad.items():
-        props = e.get("properties") or []
-        if props:
+def push(api, typ, args, keep=()):
+    """set; when the server refuses some properties (read-only or unknown on this version), retry without them
+    (up to 5 times) and report them as skipped. Properties in `keep` are never dropped: refusing one is a failure."""
+    skipped = []
+    for _ in range(6):
+        res, err = api.set(typ, args)
+        if err:
+            return False, err
+        bad = (res.get("notUpdated") or {}) | (res.get("notCreated") or {})
+        if not bad:
+            return True, ({"skipped": skipped, **res} if skipped else res)
+        progress = False
+        for oid, e in bad.items():
+            props = [p.split("/")[0] for p in (e.get("properties") or [])]
+            if not props or any(p in keep for p in props):
+                return False, bad
             for section in ("update", "create"):
                 if oid in args.get(section, {}):
                     for p in props:
-                        args[section][oid].pop(p, None)
-            res2, err2 = api.set(typ, args)
-            if not err2 and not ((res2.get("notUpdated") or {}) | (res2.get("notCreated") or {})):
-                return True, {"skipped": props, **res2}
-            return False, err2 or (res2.get("notUpdated") or {}) | (res2.get("notCreated") or {})
+                        if p in args[section][oid]:
+                            args[section][oid].pop(p)
+                            skipped.append(p)
+                            progress = True
+        if not progress:
+            return False, bad
     return False, bad
 
 
@@ -264,7 +280,7 @@ def cmd_apply(a):
         if not f.exists():
             continue
         wanted = [transform(o, typ, a.domain, env) for o in json.loads(f.read_text())["list"]]
-        have, err = api.get(typ)
+        have, err = api.get(typ, singleton=(kind == "S"))
         if err:
             say(f"{typ}: not on this server ({err.get('type')})", "NOTE")
             continue
@@ -301,8 +317,16 @@ def cmd_apply(a):
                 if a.dry_run:
                     say(f"{typ} {key}: would change {', '.join(diff)}", "PLAN")
                     continue
+                wanted_keys = list(diff)
                 ok, info = push(api, typ, {"update": {h["id"]: diff}})
+                skipped = (info.get("skipped") or []) if ok and isinstance(info, dict) else []
+                if ok and set(wanted_keys) <= set(skipped):
+                    same += 1      # only read-only fields differ (e.g. set by the server itself): nothing to do
+                    continue
                 changed += ok
+                if ok:
+                    done = [k for k in wanted_keys if k not in skipped]
+                    say(f"{typ} {key}: changed {', '.join(done)}" + (f" (read-only, left: {', '.join(skipped)})" if skipped else ""), "    ")
             else:
                 if a.dry_run:
                     say(f"{typ} {key}: would create", "PLAN")
@@ -334,10 +358,8 @@ def cmd_tls(a):
         sys.exit(f"FIX  DnsServer not available: {err}")
     cf = next((d for d in dns if d.get("@type") == "Cloudflare"), None)
     if not cf:
-        ok, info = push(api, "DnsServer", {"create": {"d": {"@type": "Cloudflare", "description": "cloudflare", "secret": token}}})
-        if not ok:   # some versions want the secret as an object
-            ok, info = push(api, "DnsServer", {"create": {"d": {"@type": "Cloudflare", "description": "cloudflare",
-                                                               "secret": {"@type": "Value", "secret": token}}}})
+        ok, info = push(api, "DnsServer", {"create": {"d": {"@type": "Cloudflare", "description": "cloudflare",
+                                                           "secret": {"@type": "Value", "secret": token}}}})
         if not ok:
             sys.exit(f"FIX  could not add Cloudflare as DNS server: {json.dumps(info)[:500]}")
         cf_id = info["created"]["d"]["id"]
@@ -375,32 +397,73 @@ def cmd_tls(a):
 
 # ---------------------------------------------------------------- api key (server)
 def cmd_apikey(a):
+    """API keys belong to an account: the key is made under the admin account, usable only from Docker's
+    addresses (admin-api, and the host's own scripts), with the same permissions as the laptop key."""
     api = Api(a.url, user=a.user, password=a.password)
-    keys, err = api.get("ApiKey")
+    accounts, err = api.get("Account")
     if err:
-        sys.exit(f"FIX  ApiKey not available: {err}")
-    old = next((k for k in keys if k.get("description") == "admin-api"), None)
+        sys.exit(f"FIX  cannot read accounts: {err}")
+    admin = next((x for x in accounts if str(x.get("name", "")).split("@")[0] == "admin"), None)
+    if not admin:
+        sys.exit("FIX  no 'admin' account in Stalwart (stage 'stalwart' apply makes it)")
+    acc = admin["id"]
+    res, err = api.one("x:ApiKey/get", {"accountId": acc, "ids": None})
+    keys = (res or {}).get("list", [])
+    old = [k["id"] for k in keys if k.get("description") == "admin-api"]
     if old:
-        api.set("ApiKey", {"destroy": [old["id"]]})
-    body = {"description": "admin-api"}
+        api.one("x:ApiKey/set", {"accountId": acc, "destroy": old})
+    body = {"description": "admin-api", "permissions": {"@type": "Inherit"}, "allowedIps": {n: True for n in a.networks.split(",")}}
     shape = Path(a.export) / "ApiKey.json"
     if shape.exists():
         laptop = json.loads(shape.read_text())["list"]
-        if laptop:
-            body = {k: v for k, v in laptop[0].items() if k not in SERVER_SET and "secret" not in k.lower()}
-            body["description"] = "admin-api"
-    ok, info = push(api, "ApiKey", {"create": {"k": body}})
+        if laptop and isinstance(laptop[0].get("permissions"), dict):
+            body["permissions"] = laptop[0]["permissions"]
+    args = {"accountId": acc, "create": {"k": body}}
+    ok, info = push(api, "ApiKey", args, keep=("permissions",))
     if not ok:
         sys.exit(f"FIX  API key refused: {json.dumps(info)[:500]}")
     created = info["created"]["k"]
-    secret = next((v for k, v in created.items() if "secret" in k.lower() and isinstance(v, str)), None)
+    secret = next((v for k, v in created.items() if "secret" in k.lower() and isinstance(v, str) and "*" not in v), None)
     if not secret:
-        got, _ = api.one("x:ApiKey/get", {"ids": [created["id"]], "includeSecrets": True})
-        item = (got or {}).get("list", [{}])[0]
-        secret = next((v for k, v in item.items() if "secret" in k.lower() and isinstance(v, str)), None)
+        got, _ = api.one("x:ApiKey/get", {"accountId": acc, "ids": [created["id"]], "includeSecrets": True})
+        item = ((got or {}).get("list") or [{}])[0]
+        secret = next((v for k, v in item.items() if "secret" in k.lower() and isinstance(v, str) and "*" not in v), None)
     if not secret:
         sys.exit("FIX  key made but its secret was not returned: make one by hand (Go-Live Guide Step 11 item 8)")
     print(secret)
+
+
+def cmd_allow_docker(a):
+    """Never block Docker's own addresses: the host's scripts arrive from the Docker gateway, and every web user
+    arrives through Nginx's container. Password guessing on the web is stopped by Keycloak; mail apps
+    (IMAP/SMTP from outside) keep their real address and are still blocked by Stalwart as before."""
+    import ipaddress
+    api = Api(a.url, a.token, a.user, a.password)
+    nets = [ipaddress.ip_network(n) for n in a.networks.split(",")]
+    allowed, err = api.get("AllowedIp")
+    if err:
+        sys.exit(f"FIX  AllowedIp not available: {err}")
+    have = {str(x.get("address")) for x in allowed}
+    for n in a.networks.split(","):
+        if n in have:
+            say(f"{n} already never blocked", "OK  ")
+            continue
+        ok, info = push(api, "AllowedIp", {"create": {"a": {"address": n, "reason": "Docker (host scripts, Nginx)"}}})
+        if not ok:
+            ok, info = push(api, "AllowedIp", {"create": {"a": {"address": n}}})
+        say(f"{n} added to the never-block list" if ok else f"{n}: refused {json.dumps(info)[:400]}", "OK  " if ok else "FIX ")
+    blocked, _ = api.get("BlockedIp")
+    gone = []
+    for b in blocked or []:
+        try:
+            ip = ipaddress.ip_network(str(b.get("address")), strict=False)
+        except ValueError:
+            continue
+        if any(ip.subnet_of(n) for n in nets if ip.version == n.version):
+            api.set("BlockedIp", {"destroy": [b["id"]]})
+            gone.append(str(b.get("address")))
+    if gone:
+        say(f"unblocked: {', '.join(gone)}", "OK  ")
 
 
 def cmd_show(a):
@@ -422,10 +485,11 @@ def main():
     b = sub.add_parser("bootstrap"); b.add_argument("--hostname", required=True); b.add_argument("--domain", required=True); b.add_argument("--pg-password", required=True)
     ap = sub.add_parser("apply"); ap.add_argument("--domain", required=True); ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--only", default="")
     t = sub.add_parser("tls"); t.add_argument("--domain", required=True); t.add_argument("--cf-token", required=True); t.add_argument("--email", required=True)
-    sub.add_parser("apikey")
+    ak = sub.add_parser("apikey"); ak.add_argument("--networks", default="172.16.0.0/12,127.0.0.0/8")
+    ad = sub.add_parser("allow-docker"); ad.add_argument("--networks", default="172.16.0.0/12,127.0.0.0/8")
     s = sub.add_parser("show"); s.add_argument("type")
     a = p.parse_args()
-    {"export": cmd_export, "bootstrap": cmd_bootstrap, "apply": cmd_apply, "tls": cmd_tls, "apikey": cmd_apikey, "show": cmd_show}[a.cmd](a)
+    {"export": cmd_export, "bootstrap": cmd_bootstrap, "apply": cmd_apply, "tls": cmd_tls, "apikey": cmd_apikey, "allow-docker": cmd_allow_docker, "show": cmd_show}[a.cmd](a)
 
 
 if __name__ == "__main__":

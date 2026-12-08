@@ -10,6 +10,9 @@ dc_recovery up -d stalwart >/dev/null 2>&1
 wait_for "Stalwart answering" 120 http_up "$STALWART_LOCAL_URL/" || die "Stalwart not answering: docker compose logs stalwart"
 sleep 3
 
+stalwart_py "${RECOVERY[@]}" allow-docker > /tmp/stalwart-allow.log 2>&1 || FIXES=$((${FIXES:-0}+1))
+sed 's/^/  /' /tmp/stalwart-allow.log
+
 step "Settings from the laptop (only what differs is changed)"
 if ! stalwart_py "${RECOVERY[@]}" apply --domain "$DOMAIN" ${1:+"$1"} > /tmp/stalwart-apply.log 2>&1; then FIXES=$((${FIXES:-0}+1)); fi
 sed 's/^/  /' /tmp/stalwart-apply.log
@@ -25,11 +28,11 @@ SIEVE_FILE="$INFRA/stalwart/sieve/block-attachments.sieve"
 if stalwart_py "${RECOVERY[@]}" show SieveSystemScript | SF="$SIEVE_FILE" python3 -c '
 import sys, json, os
 want = open(os.environ["SF"]).read().strip()
-have = json.dumps(json.load(sys.stdin))
-sys.exit(0 if all(line.strip() in have.replace("\\n", "\n") for line in want.splitlines() if line.strip() and not line.strip().startswith("#")) else 1)'; then
-  ok "Sieve block-attachments matches the file in git"
+have = [str(x.get("contents", "")).strip() for x in json.load(sys.stdin) if x.get("name") == "block-attachments"]
+sys.exit(0 if have and have[0] == want else 1)'; then
+  ok "Sieve block-attachments identical to the file in git"
 else
-  note "Sieve block-attachments differs from $SIEVE_FILE (laptop copy was applied; compare in Stalwart › Sieve)"
+  note "Sieve block-attachments differs from $SIEVE_FILE (the laptop copy was applied; compare in Stalwart › Sieve)"
 fi
 
 step "admin-api key"

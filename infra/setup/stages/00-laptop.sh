@@ -12,7 +12,7 @@ laptop_export() {   # $1 = domain
   chmod 777 "$EXPORT_DIR"
   (cd "$INFRA" && docker compose stop keycloak >/dev/null)
   if (cd "$INFRA" && docker compose run --rm --no-deps -v "$EXPORT_DIR":/export keycloak \
-        export --realm company --users realm_file --file /export/company-realm-laptop.json >/tmp/kc-export.log 2>&1); then
+        export --realm company --users same_file --file /export/company-realm-laptop.json >/tmp/kc-export.log 2>&1); then
     ok "realm exported"
   else
     fix "realm export failed – last lines:"; tail -5 /tmp/kc-export.log

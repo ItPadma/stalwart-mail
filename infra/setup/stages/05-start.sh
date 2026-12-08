@@ -43,6 +43,7 @@ else
   sleep 5
   stalwart_py "${RECOVERY[@]}" show Domain | grep -q "\"$DOMAIN\"" && ok "domain $DOMAIN created" || fix "domain $DOMAIN not found after setup"
 fi
+stalwart_py "${RECOVERY[@]}" allow-docker | sed 's/^/  /' || fix "could not protect Docker's addresses from blocking (Manual › Stage 5)"
 
 step "Keycloak (realm import)"
 dc up -d keycloak >/dev/null 2>&1
