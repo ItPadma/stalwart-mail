@@ -76,6 +76,7 @@ services:
       KC_PROXY_HEADERS: xforwarded
       KC_HTTP_ENABLED: "true"            # nginx talks plain HTTP to Keycloak inside Docker
       KC_HEALTH_ENABLED: "true"
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"   # the setup script talks to Keycloak inside Docker (kcadm)
       MAIL_WEB_URL: https://mail.${DOMAIN}
     depends_on:
       postgres:

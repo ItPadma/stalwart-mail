@@ -1,0 +1,10 @@
+# Laptop rehearsal only (setup.sh test). Never used on the server.
+# Project "golivetest": its own containers, volumes and network. Only Stalwart's API is published, on 18080.
+services:
+  stalwart:
+    ports: !override
+      - "127.0.0.1:18080:8080"
+  keycloak:
+    volumes: !override
+      - ${TEST_HOME}/keycloak/office-mail-theme.jar:/opt/keycloak/providers/office-mail-theme.jar:ro
+      - ${TEST_HOME}/keycloak/import:/opt/keycloak/data/import:ro

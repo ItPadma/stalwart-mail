@@ -1,0 +1,6 @@
+# Used only while a setup stage runs: gives the scripts a fixed Stalwart admin login
+# (STALWART_RECOVERY_ADMIN). The stage removes it again by recreating Stalwart without this file.
+services:
+  stalwart:
+    environment:
+      STALWART_RECOVERY_ADMIN: admin:${STALWART_RECOVERY_PASSWORD}

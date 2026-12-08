@@ -58,3 +58,5 @@ infra/keycloak/
 infra/nginx/prod/cloudflare-realip.conf
 company-realm*.json
 infra/company-realm*.json
+infra/setup/export/
+infra/setup/.state
