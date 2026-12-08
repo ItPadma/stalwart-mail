@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCircle2, DatabaseBackup, HardDrive, Loader2, Pencil
 import { useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useAuth } from 'react-oidc-context'
-import { adminApi, type BackupKeep, type BackupLocation, type BackupRun, type BackupSettings, type LocationCheck } from '../api/admin'
+import { adminApi, type BackupKeep, type BackupLocation, type BackupRun, type BackupSettings, type LocationCheck, type OfficeReport } from '../api/admin'
 import AppLayout from '../components/AppLayout'
 import Dialog from '../components/Dialog'
 import Switch from '../components/Switch'
@@ -30,26 +30,33 @@ const USE: { key: UseKey; label: (h: number) => string }[] = [
   { key: 'yearly', label: () => 'Yearly' },
   { key: 'manual', label: () => 'Manual' },
 ]
-// Only the default backup needs at least 1 per row; other locations can use 0 (but not 0 everywhere)
-const KEEP_MIN: BackupKeep = { interval: 1, daily: 1, weekly: 1, monthly: 1, yearly: 0 }
+// The default backup needs at least 1 Periodic and 1 Daily (the 1-week minimum); other rows and locations can use 0 (but not 0 everywhere)
+const KEEP_MIN: BackupKeep = { interval: 1, daily: 1, weekly: 0, monthly: 0, yearly: 0, archive: 0, manual: 0 }
 const keepMin = (isDefault: boolean | undefined, key: keyof BackupKeep) => (isDefault ? KEEP_MIN[key] : 0)
 // Used when a row is switched on for the first time
-const DEFAULT_KEEP: BackupKeep = { interval: 6, daily: 7, weekly: 4, monthly: 12, yearly: 1 }
+const DEFAULT_KEEP: BackupKeep = { interval: 6, daily: 7, weekly: 4, monthly: 12, yearly: 1, archive: 7, manual: 3 }
 // Which "Receives these backups" choices make a Saved backups limit row appear
-const ROW_FOR: Record<keyof BackupKeep, UseKey[]> = { interval: ['quick', 'manual'], daily: ['nightly'], weekly: ['weekly'], monthly: ['monthly'], yearly: ['yearly'] }
-const rowShown = (use: BackupLocation['use'], key: keyof BackupKeep) => ROW_FOR[key].some((t) => use[t])
-// The default backup can't switch off these rows (yearly it can)
-const rowLocked = (isDefault: boolean | undefined, key: keyof BackupKeep) => !!isDefault && key !== 'yearly'
+const ROW_FOR: Record<keyof BackupKeep, UseKey[]> = { interval: ['quick'], manual: ['manual'], daily: ['nightly'], weekly: ['weekly'], monthly: ['monthly'], yearly: ['yearly'], archive: ['archive'] }
+const rowShown = (use: BackupLocation['use'], key: keyof BackupKeep) => ROW_FOR[key].some((t) => !!use[t])
+// The default backup can't switch off Periodic and Daily (weekly / monthly / yearly it can)
+// The archive row is shown only while "Back up the archive here" is on, and then always keeps at least 1
+const rowLocked = (isDefault: boolean | undefined, key: keyof BackupKeep) => key === 'archive' || key === 'manual' || (!!isDefault && (key === 'interval' || key === 'daily'))
+// "1 week" of periodic backups at this interval (every 4 h: 42)
+const weekOf = (h: number) => Math.round((7 * 24) / h)
 // What is really saved: rows that are hidden count as 0
 const effectiveKeep = (f: { use: BackupLocation['use']; keep: BackupKeep }): BackupKeep =>
   Object.fromEntries((Object.keys(f.keep) as (keyof BackupKeep)[]).map((k) => [k, rowShown(f.use, k) ? f.keep[k] : 0])) as BackupKeep
 const KEEP_ROWS: { key: keyof BackupKeep; label: (h: number) => string; unit: string }[] = [
   { key: 'interval', label: (h) => `Periodic backups (${h} hours)`, unit: 'latest' },
+  { key: 'manual', label: () => 'Manual backups', unit: 'latest' },
   { key: 'daily', label: () => 'Daily backups', unit: 'days' },
   { key: 'weekly', label: () => 'Weekly backups', unit: 'weeks' },
   { key: 'monthly', label: () => 'Monthly backups', unit: 'months' },
   { key: 'yearly', label: () => 'Yearly backups', unit: 'years' },
+  { key: 'archive', label: () => 'Archive backups', unit: 'days' },
 ]
+// Office box address: http(s)://host[:port]/name (no login in it)
+const OFFICE_URL = /^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?\/[A-Za-z0-9._-]+$/
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 const MONTH_DAYS: [BackupSettings['schedule']['monthlyDay'], string][] = [['last', 'Last day of the month'], ['first', 'First day of the month']]
 const YEAR_DAYS: [BackupSettings['schedule']['yearlyDay'], string][] = [['dec31', '31 December'], ['jan1', '1 January']]
@@ -71,6 +78,7 @@ function sameTime(s: BackupSettings['schedule']) {
     ['monthly', s.monthlyAt],
     ['weekly', s.weeklyAt],
     ['daily', s.nightlyAt],
+    ['archive', s.archiveAt],
   ]
   const onSlot = (t: string) => t.endsWith(':00') && Number(t.slice(0, 2)) % s.intervalHours === 0
   const byTime = new Map<string, string[]>()
@@ -91,8 +99,10 @@ const nextLabel = (d: Date | null) => {
   const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1)
   return d.toDateString() === today.toDateString() ? hhmm(d) : d.toDateString() === tomorrow.toDateString() ? `tomorrow ${hhmm(d)}` : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${hhmm(d)}`
 }
-const ROLE: Record<string, string> = { latest: 'Latest', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly' }
-const ORDER = ['yearly', 'monthly', 'weekly', 'daily', 'latest']
+const ROLE: Record<string, string> = { latest: 'Latest', manual: 'Manual', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly', archive: 'Archive' }
+const ORDER = ['yearly', 'monthly', 'weekly', 'daily', 'latest', 'manual', 'archive']
+// OK, but the archive was not (fully) included: shown in amber, not green
+const warned = (r: BackupRun) => r.ok && !!r.results?.some((x) => x.archiveWarning)
 const keptRoles = (r: BackupRun) => ORDER.filter((k) => r.results?.some((x) => x.keptAs?.includes(k)))
 const when = (iso?: string) => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '-')
 const size = (b?: number) => (b === undefined ? '-' : b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)} GB` : `${(b / 1024 ** 2).toFixed(1)} MB`)
@@ -102,7 +112,7 @@ const duration = (r: BackupRun) => {
   return s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`
 }
 // Each run remembers its interval, so old rows keep their label after the schedule changes
-const PLAN_NAME: Record<string, string> = { yearly: 'Yearly', monthly: 'Monthly', weekly: 'Weekly', nightly: 'Daily' }
+const PLAN_NAME: Record<string, string> = { yearly: 'Yearly', monthly: 'Monthly', weekly: 'Weekly', nightly: 'Daily', archive: 'Archive' }
 const typeLabel = (r: BackupRun): string => {
   if (r.reason === 'manual') return r.kind === 'full' ? 'Manual (full)' : 'Manual'
   // Plans set for exactly the same time run as one backup: "Weekly + Daily + Periodic"
@@ -119,7 +129,7 @@ const btnOutline = 'inline-flex items-center gap-2 rounded-full px-4 py-2 text-b
 // reaches furthest back wins (e.g. 50 monthly = over 4 years, even with only 2 yearly).
 // Weekly / monthly / yearly are their own runs, so the rows add up (the newest may overlap a little).
 function keepSummary(k: BackupKeep, h: number, use?: BackupLocation['use']) {
-  const total = k.interval + k.daily + k.weekly + k.monthly + k.yearly
+  const total = k.interval + k.daily + k.weekly + k.monthly + k.yearly + (use?.manual ? (k.manual ?? 0) : 0)
   if (!total) return 'No backups are kept.'
   const periodic = !use || use.quick
   const days = Math.max(periodic ? (k.interval * h) / 24 : 0, k.daily, k.weekly * 7, k.monthly * 30.44, k.yearly * 365.25)
@@ -252,7 +262,8 @@ export default function AdminBackupsPage() {
             <>
               {/* ---------- Status ---------- */}
               <section className={card}>
-                <div className="flex flex-wrap items-start gap-4">
+                {/* Phone: text first, the buttons below it (full width); wider screens: buttons on the right */}
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
                   <div className="min-w-0 flex-1 space-y-1">
                     {/* Result on the first line, its date under it */}
                     {(() => {
@@ -260,6 +271,8 @@ export default function AdminBackupsPage() {
                         ? [<Loader2 key="i" size={20} className="animate-spin text-brand-700" />, 'Backup running', `Since ${when(running.startedAt)}`, 'text-gray-900']
                         : data?.runRequested
                           ? [<Loader2 key="i" size={20} className="animate-spin text-brand-700" />, 'Backup requested', 'Starting soon', 'text-gray-900']
+                          : last && warned(last)
+                            ? [<AlertTriangle key="i" size={20} className="text-amber-600" />, 'Last backup: Success, archive not included', when(last.startedAt), 'text-amber-800']
                           : last?.ok
                             ? [<CheckCircle2 key="i" size={20} className="text-green-600" />, 'Last backup: Success', when(last.startedAt), 'text-green-800']
                             : last
@@ -281,7 +294,7 @@ export default function AdminBackupsPage() {
                       backup at {settings.schedule.nightlyAt}, plus weekly, monthly and yearly backups
                     </p>
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex gap-2 *:flex-1 *:justify-center sm:shrink-0 sm:*:flex-none">
                     <button disabled={busy || !!running || data?.runRequested} className={btnMain} onClick={backUpNow}>
                       <Play size={16} /> Back up now
                     </button>
@@ -331,25 +344,31 @@ export default function AdminBackupsPage() {
                   </div>
                   <div className="space-y-2">
                     {full.locations.map((l) => (
-                      <div key={l.id} className={`flex flex-wrap items-center gap-3 rounded-xl p-3 ring-1 ${l.enabled ? 'ring-gray-200' : 'bg-gray-50 ring-gray-100'}`}>
-                        <HardDrive size={20} className={l.enabled ? 'text-brand-800' : 'text-gray-400'} />
+                      <div key={l.id} className={`flex flex-col gap-2 rounded-xl p-3 ring-1 sm:flex-row sm:items-center sm:gap-3 ${l.enabled ? 'ring-gray-200' : 'bg-gray-50 ring-gray-100'}`}>
+                        <div className="flex min-w-0 flex-1 items-start gap-3">
+                        <HardDrive size={20} className={`mt-0.5 shrink-0 ${l.enabled ? 'text-brand-800' : 'text-gray-400'}`} />
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2 font-medium">
                             {l.name}
                             {l.isDefault && <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-normal text-gray-600">Default</span>}
+                            {l.type === 'office' && <span className="rounded-full bg-brand-50 px-2 py-0.5 text-xs font-normal text-brand-800">Office box · add-only</span>}
                             {!l.enabled && <span className="text-sm font-normal text-gray-500">(off)</span>}
                           </div>
-                          <div className="truncate font-mono text-xs text-gray-500">{l.path}</div>
-                          <FolderStatus check={data?.checks?.locations[l.id]} path={l.path} />
+                          <div className="break-all font-mono text-xs text-gray-500 sm:truncate">{l.path}</div>
+                          <FolderStatus check={data?.checks?.locations[l.id]} path={l.path} office={l.type === 'office'} />
+                          {l.type === 'office' && <OfficeCleanup report={data?.officeReports?.[l.id]} at={l.cleanupAt ?? '23:30'} />}
                           <div className="mt-1 flex flex-wrap gap-1.5">
                             {USE.filter((u) => l.use[u.key]).map((u) => (
                               <span key={u.key} className="rounded-full bg-brand-50 px-2 py-0.5 text-xs text-brand-900">
                                 {u.label(h)}
                               </span>
                             ))}
+                            {l.use.archive && <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-900">+ Archive</span>}
                           </div>
                           <div className="mt-1 text-xs text-gray-500">{keepSummary(l.keep, h, l.use)}</div>
                         </div>
+                        </div>
+                        <div className="flex shrink-0 items-center justify-end gap-1">
                         {!l.isDefault && <Switch
                           label={`${l.name} on or off`}
                           checked={l.enabled}
@@ -392,6 +411,7 @@ export default function AdminBackupsPage() {
                         >
                           <Trash2 size={18} />
                         </button>}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -475,20 +495,35 @@ export default function AdminBackupsPage() {
 }
 
 // Can the server use this location's folder? (checked by the runner on the server)
-function FolderStatus({ check, path }: { check?: LocationCheck; path: string }) {
+function FolderStatus({ check, path, office }: { check?: LocationCheck; path: string; office?: boolean }) {
   if (!check || check.path !== path)
     return (
       <div className="mt-1 inline-flex items-center gap-1 text-xs text-gray-500">
-        <Loader2 size={12} className="animate-spin" /> Checking folder…
+        <Loader2 size={12} className="animate-spin" /> {office ? 'Checking the office box…' : 'Checking folder…'}
       </div>
     )
   return check.ok ? (
     <div className="mt-1 inline-flex items-center gap-1 text-xs text-green-700">
-      <CheckCircle2 size={12} /> Folder OK
+      <CheckCircle2 size={12} /> {office ? 'Office box reachable' : 'Folder OK'}
     </div>
   ) : (
     <div className="mt-1 flex items-start gap-1 text-xs text-red-700">
       <AlertTriangle size={12} className="mt-0.5 shrink-0" /> {check.error}
+    </div>
+  )
+}
+
+// The office box cleans up itself (add-only): its last report
+function OfficeCleanup({ report, at }: { report?: OfficeReport; at: string }) {
+  if (!report) return <div className="mt-1 text-xs text-gray-500">Cleanup by the office box at {at}: no report yet</div>
+  return report.ok ? (
+    <div className="mt-1 text-xs text-gray-600">
+      Cleanup by the office box at {at} · last {when(report.at)}: kept {report.kept ?? 0}, removed {report.removed ?? 0}
+      {report.repoSize !== undefined ? ` · ${size(report.repoSize)}` : ''}
+    </div>
+  ) : (
+    <div className="mt-1 flex items-start gap-1 text-xs text-red-700">
+      <AlertTriangle size={12} className="mt-0.5 shrink-0" /> Office box cleanup failed {when(report.at)}: {report.error}
     </div>
   )
 }
@@ -515,6 +550,7 @@ function ScheduleCard({ settings, busy, onSave }: { settings: BackupSettings; bu
   if (draft.nightlyAt !== a.nightlyAt) changes.push(`The daily backup moves to ${draft.nightlyAt}${draft.nightlyPause ? '. Mail stops for up to a few minutes at that time.' : '.'}`)
   if (a.nightlyPause && !draft.nightlyPause) changes.push('Mail no longer stops during the daily backup: no break for users, but the copy is slightly less reliable.')
   if (!a.nightlyPause && draft.nightlyPause) changes.push(`Mail stops for up to a few minutes every night at ${draft.nightlyAt}.`)
+  if ((draft.archiveAt ?? '03:00') !== (a.archiveAt ?? '03:00')) changes.push(`The archive backup moves to ${draft.archiveAt}. Mail keeps working.`)
   const dayName = { weekly: (v: number) => WEEKDAYS.at(v - 1), monthly: (v: string) => `the ${v} day of the month`, yearly: (v: string) => (v === 'jan1' ? '1 January' : '31 December') }
   for (const t of ['weekly', 'monthly', 'yearly'] as const) {
     const name = `The ${t} backup`
@@ -528,7 +564,7 @@ function ScheduleCard({ settings, busy, onSave }: { settings: BackupSettings; bu
     <section className={card}>
       <h2 className="mb-3 font-semibold">Schedule</h2>
       {/* Each backup time in its own box */}
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 sm:grid-cols-3">
         <div className={box}>
           <label className="block">
             <span className="block text-sm font-medium">Periodic backup every</span>
@@ -565,6 +601,20 @@ function ScheduleCard({ settings, busy, onSave }: { settings: BackupSettings; bu
             </div>
             <Switch label="Stop mail during the daily backup" checked={draft.nightlyPause} onChange={(v) => setDraft({ ...draft, nightlyPause: v })} />
           </div>
+        </div>
+        <div className={box}>
+          <label className="block">
+            <span className="block text-sm font-medium">Archive backup at</span>
+            <span className="mb-2 block text-xs text-gray-500">Once a night, mail keeps working</span>
+            <select className={`${field} cursor-pointer`} value={draft.archiveAt ?? '03:00'} onChange={(e) => setDraft({ ...draft, archiveAt: e.target.value })}>
+              {(TIMES.includes(draft.archiveAt ?? '03:00') ? TIMES : [draft.archiveAt, ...TIMES]).map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="mt-2 text-xs text-gray-500">For locations with "Back up the archive here" on.</p>
         </div>
       </div>
       <div className="mt-3 grid gap-3 sm:grid-cols-3">
@@ -652,9 +702,11 @@ function ScheduleCard({ settings, busy, onSave }: { settings: BackupSettings; bu
 const EMPTY: Omit<BackupLocation, 'id'> = {
   name: '',
   path: '',
+  type: 'folder',
+  cleanupAt: '23:30',
   enabled: true,
   use: { quick: false, nightly: true, weekly: true, monthly: true, yearly: true, manual: true },
-  keep: { interval: 1, daily: 7, weekly: 4, monthly: 12, yearly: 0 },
+  keep: { interval: 1, daily: 7, weekly: 4, monthly: 12, yearly: 0, archive: 7, manual: 3 },
 }
 
 function LocationDialog({
@@ -681,29 +733,38 @@ function LocationDialog({
   const err =
     form && !form.name.trim()
       ? 'Give the location a name.'
-      : form && !/^\/[A-Za-z0-9._\-/]+$/.test(form.path.trim())
+      : form && form.type === 'office' && !OFFICE_URL.test(form.path.trim())
+        ? 'Office box address: like http://10.8.0.2:8000/mail (the login is in .env, not here)'
+      : form && form.type !== 'office' && !/^\/[A-Za-z0-9._\-/]+$/.test(form.path.trim())
         ? 'Folder must be a full path on the server without spaces, e.g. /mnt/backup-disk/restic-repo'
         : form && settings.locations.some((x) => x.id !== form.id && x.path === form.path.trim())
-          ? 'Another location already uses this folder.'
+          ? 'Another location already uses this folder / address.'
           : form && !Object.values(form.use).some(Boolean)
             ? 'Tick at least one type of backup.'
             : form && KEEP_ROWS.some((r) => form.keep[r.key] < keepMin(form.isDefault, r.key))
-              ? 'Backup limit: the default backup needs at least 1 for each kind except yearly.'
+              ? 'Backup limit: the default backup needs at least 1 periodic and 1 daily backup.'
               : form && KEEP_ROWS.every((r) => effectiveKeep(form)[r.key] === 0)
                 ? 'Backup limit: check at least one kind.'
                 : ''
 
   function changes(f: BackupLocation): string[] {
     const out: string[] = []
+    if (!before && f.type === 'office') {
+      out.push(`New backup set on the office box at ${f.path}. The mail server can only ADD backups there; the office box deletes old ones itself every night at ${f.cleanupAt}, with the limit below. The first backup copies everything and takes longer.`)
+      return out
+    }
     if (!before) {
       out.push(`New backup set in ${f.path}. The folder must exist on the server (for example the second disk, mounted); it is checked right after saving, and the location is only switched on once the folder is confirmed. The first backup there copies everything and takes longer.`)
       return out
     }
+    if (f.type === 'office' && (before.cleanupAt ?? '23:30') !== f.cleanupAt) out.push(`The office box cleans up at ${f.cleanupAt} instead of ${before.cleanupAt ?? '23:30'}.`)
     if (before.path !== f.path) out.push(`Folder changes to ${f.path}: a NEW backup set starts there. Backups in ${before.path} are not moved or deleted; restoring them needs the old folder.`)
     for (const u of USE) {
       if (before.use[u.key] && !f.use[u.key]) out.push(`${u.label(h)} backups no longer go to ${f.name}.`)
       if (!before.use[u.key] && f.use[u.key]) out.push(`${u.label(h)} backups also go to ${f.name}.`)
     }
+    if (before.use.archive && !f.use.archive) out.push(`The archive is no longer backed up to ${f.name}. If no other location backs it up, the archive has no backup.`)
+    if (!before.use.archive && f.use.archive) out.push(`The archive is also backed up to ${f.name}, once a day at ${settings.schedule.archiveAt ?? '03:00'}. The first time copies the whole archive and takes longer.`)
     const fewer = KEEP_ROWS.filter((r) => f.keep[r.key] < before.keep[r.key]).map((r) => `${r.label(h)} ${before.keep[r.key]} → ${f.keep[r.key]}`)
     if (fewer.length) out.push(`Fewer saved backups (${fewer.join(', ')}): older backups beyond the new limit are DELETED FOR GOOD at the next daily backup.`)
     if (KEEP_ROWS.some((r) => f.keep[r.key] > before.keep[r.key])) out.push('More saved backups: uses more disk space.')
@@ -720,16 +781,53 @@ function LocationDialog({
             <span className="mb-1 block text-sm text-gray-600">Name</span>
             <input className={field} placeholder="e.g. Second disk" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
           </label>
-          <label className="block">
-            <span className="mb-1 block text-sm text-gray-600">Folder on the server</span>
-            <input className={`${field} font-mono text-sm`} placeholder="e.g. /mnt/backup-disk/restic-repo" value={form.path} onChange={(e) => setForm({ ...form, path: e.target.value })} />
-          </label>
+          {!form.isDefault && !before && (
+            <div>
+              <span className="mb-1 block text-sm text-gray-600">Where</span>
+              <div className="flex flex-wrap gap-2">
+                {(
+                  [
+                    ['folder', 'Folder on this server'],
+                    ['office', 'Office box (network)'],
+                  ] as const
+                ).map(([t, label]) => (
+                  <label key={t} className={`flex cursor-pointer items-center gap-2 rounded-full px-3 py-1.5 ring-1 ${(form.type ?? 'folder') === t ? 'bg-brand-50 text-brand-900 ring-brand-200' : 'ring-gray-200'}`}>
+                    <input type="radio" name="loc-type" className="accent-brand-800" checked={(form.type ?? 'folder') === t} onChange={() => setForm({ ...form, type: t, path: '' })} />
+                    {label}
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+          {form.type === 'office' ? (
+            <>
+              <label className="block">
+                <span className="mb-1 block text-sm text-gray-600">Office box address</span>
+                <input className={`${field} font-mono text-sm`} placeholder="e.g. http://10.8.0.2:8000/mail" value={form.path} onChange={(e) => setForm({ ...form, path: e.target.value })} />
+                <span className="mt-1 block text-xs text-gray-500">Add-only: the mail server can add backups there but never delete them. The login is OFFICEBOX_USER / OFFICEBOX_PASSWORD in .env.</span>
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-sm text-gray-600">Cleanup on the office box at</span>
+                <select className={`${field} w-28 cursor-pointer`} value={form.cleanupAt ?? '23:30'} onChange={(e) => setForm({ ...form, cleanupAt: e.target.value })}>
+                  {TIMES.map((t) => (
+                    <option key={t}>{t}</option>
+                  ))}
+                </select>
+                <span className="mt-1 block text-xs text-gray-500">The office box deletes old backups itself at this time, with the limit below.</span>
+              </label>
+            </>
+          ) : (
+            <label className="block">
+              <span className="mb-1 block text-sm text-gray-600">Folder on the server</span>
+              <input className={`${field} font-mono text-sm`} placeholder="e.g. /mnt/backup-disk/restic-repo" value={form.path} onChange={(e) => setForm({ ...form, path: e.target.value })} />
+            </label>
+          )}
           <div>
             <span className="block text-sm text-gray-600">Receives these backups</span>
-            {form.isDefault && <span className="mb-1 block text-xs text-amber-700">The default backup always receives periodic, daily, weekly, monthly and yearly backups.</span>}
+            {form.isDefault && <span className="mb-1 block text-xs text-amber-700">The default backup always receives periodic and daily backups.</span>}
             <div className="mt-1 flex flex-wrap gap-2">
               {USE.map((u) => {
-                const locked = !!form.isDefault && u.key !== 'manual'
+                const locked = !!form.isDefault && (u.key === 'quick' || u.key === 'nightly')
                 return (
                   <label
                     key={u.key}
@@ -739,8 +837,13 @@ function LocationDialog({
                       type="checkbox"
                       className="accent-brand-800"
                       disabled={locked}
-                      checked={locked || form.use[u.key]}
-                      onChange={(e) => setForm({ ...form, use: { ...form.use, [u.key]: e.target.checked } })}
+                      checked={locked || !!form.use[u.key]}
+                      onChange={(e) => {
+                        const on = e.target.checked
+                        // Archive goes with the Daily backup: ticking it ticks Daily, unticking Daily unticks it
+                        const use = { ...form.use, [u.key]: on }
+                        setForm({ ...form, use })
+                      }}
                     />
                     {u.label(h)}
                   </label>
@@ -748,6 +851,17 @@ function LocationDialog({
               })}
             </div>
           </div>
+          <label className="flex cursor-pointer items-start justify-between gap-3 rounded-xl p-3 ring-1 ring-gray-200">
+            <span>
+              <span className="block text-sm font-medium text-gray-700">Back up the archive here</span>
+              <span className="block text-xs text-gray-500">Copies the archived emails to this location once a day, at {settings.schedule.archiveAt ?? '03:00'}.</span>
+            </span>
+            <Switch
+              checked={!!form.use.archive}
+              onChange={(on) => setForm({ ...form, use: { ...form.use, archive: on }, keep: { ...form.keep, archive: on ? form.keep.archive || 7 : form.keep.archive } })}
+              label="Back up the archive here"
+            />
+          </label>
           <div>
             <span className="block text-sm text-gray-600">Set a limit for backup</span>
             <span className="mb-2 block text-xs text-amber-700">
@@ -757,7 +871,7 @@ function LocationDialog({
               {KEEP_ROWS.filter((r) => rowShown(form.use, r.key)).map((r) => {
                 const on = form.keep[r.key] > 0
                 const locked = rowLocked(form.isDefault, r.key)
-                const label = r.key === 'interval' && !form.use.quick ? 'Latest backups (manual)' : r.label(h)
+                const label = r.label(h)
                 return (
                   <div key={r.key} className="flex items-center gap-3">
                     <label className={`flex flex-1 items-center gap-2 text-sm ${locked ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
@@ -772,7 +886,22 @@ function LocationDialog({
                           setForm({ ...form, keep: { ...form.keep, [r.key]: e.target.checked ? lastKeep.current[r.key] || DEFAULT_KEEP[r.key] || 1 : 0 } })
                         }}
                       />
-                      <span className={on ? '' : 'text-gray-400'}>{label}</span>
+                      <span className={on ? '' : 'text-gray-400'}>
+                        {label}
+                        {r.key === 'interval' && form.use.quick && on && (
+                          <button
+                            type="button"
+                            className="ml-2 text-xs text-brand-800 underline-offset-2 hover:underline"
+                            title={`Every periodic backup of the last 7 days (${weekOf(h)} at every ${h} hours)`}
+                            onClick={(e) => {
+                              e.preventDefault()
+                              setForm({ ...form, keep: { ...form.keep, interval: weekOf(h) } })
+                            }}
+                          >
+                            Set to 1 week
+                          </button>
+                        )}
+                      </span>
                     </label>
                     <span className={`text-xs ${on ? 'text-gray-500' : 'text-gray-300'}`}>keep up to</span>
                     <input
@@ -799,7 +928,7 @@ function LocationDialog({
             </button>
             <button disabled={!!err} className={btnMain} onClick={() => {
                 // The default backup always keeps periodic + daily
-                const use = form.isDefault ? { ...form.use, quick: true, nightly: true, weekly: true, monthly: true, yearly: true } : form.use
+                const use = form.isDefault ? { ...form.use, quick: true, nightly: true } : form.use
                 const f = { ...form, name: form.name.trim(), path: form.path.trim(), use, keep: effectiveKeep({ use, keep: form.keep }) } // hidden rows are saved as 0
                 onSave(f, changes(f))
               }}>
@@ -871,14 +1000,22 @@ export function ReviewDialog({
 
 // ---------------------------------------------------------------- History
 
-type Filter = 'all' | 'problems' | 'scheduled' | 'nightly' | 'weekly' | 'monthly' | 'yearly' | 'manual'
+type Filter = 'all' | 'problems' | 'scheduled' | 'nightly' | 'weekly' | 'monthly' | 'yearly' | 'manual' | 'archive'
 
 function HistoryCard({ history, hours, isSuper, locations }: { history: BackupRun[]; hours: number; isSuper: boolean; locations: BackupLocation[] }) {
   const [filter, setFilter] = useState<Filter>('all')
   const [loc, setLoc] = useState('all')
   const [open, setOpen] = useState<BackupRun | null>(null)
   const shown = history
-    .filter((r) => (filter === 'all' ? true : filter === 'problems' ? !r.ok : (r.covers?.length ? r.covers : [r.reason]).includes(filter)))
+    .filter((r) =>
+      filter === 'all'
+        ? true
+        : filter === 'problems'
+          ? !r.ok
+          : filter === 'archive'
+            ? !!r.results?.some((x) => x.archive || x.archiveWarning) // runs that backed up the archive (details in the row's panel)
+            : (r.covers?.length ? r.covers : [r.reason]).includes(filter),
+    )
     .filter((r) => loc === 'all' || r.results?.some((x) => x.locationId === loc))
   const chips: [Filter, string][] = [
     ['all', 'All'],
@@ -889,6 +1026,7 @@ function HistoryCard({ history, hours, isSuper, locations }: { history: BackupRu
     ['monthly', 'Monthly'],
     ['yearly', 'Yearly'],
     ['manual', 'Manual'],
+    ['archive', 'Archive'],
   ]
   return (
     <section className={card}>
@@ -918,30 +1056,45 @@ function HistoryCard({ history, hours, isSuper, locations }: { history: BackupRu
       ) : (
         <div className="divide-y divide-gray-100">
           {shown.slice(0, 50).map((r) => (
-            <button key={r.id} className="flex w-full flex-wrap items-center gap-x-4 gap-y-1 py-2.5 text-left hover:bg-gray-50" onClick={() => setOpen(r)}>
-              {r.ok ? <CheckCircle2 size={18} className="shrink-0 text-green-600" /> : <XCircle size={18} className="shrink-0 text-red-600" />}
-              <span className="w-40 shrink-0 text-sm">{when(r.startedAt)}</span>
-              <span className="w-32 shrink-0 text-sm text-gray-600">{typeLabel(r)}</span>
-              <span className="flex min-w-0 flex-1 flex-wrap gap-1.5">
-                {(r.results ?? []).map((x) => (
-                  <span key={x.locationId} className={`rounded-full px-2 py-0.5 text-xs ${x.ok ? 'bg-green-50 text-green-800' : 'bg-red-50 text-red-700'}`}>
-                    {x.ok ? '✓' : '✗'} {x.name}
-                  </span>
-                ))}
-                {!r.results?.length && !r.ok && <span className="text-xs text-red-700">Failed before copying</span>}
-              </span>
-              {keptRoles(r).length > 0 ? (
-                <span className="flex gap-1">
-                  {keptRoles(r).map((k) => (
-                    <span key={k} className="rounded-full bg-brand-50 px-2 py-0.5 text-xs text-brand-900" title="Kept by the saved backups limit">
-                      {ROLE[k]}
+            <button key={r.id} className="flex w-full items-start gap-3 py-2.5 text-left hover:bg-gray-50 sm:items-center" onClick={() => setOpen(r)}>
+              {warned(r) ? (
+                <AlertTriangle size={18} className="mt-0.5 shrink-0 text-amber-600 sm:mt-0" />
+              ) : r.ok ? (
+                <CheckCircle2 size={18} className="mt-0.5 shrink-0 text-green-600 sm:mt-0" />
+              ) : (
+                <XCircle size={18} className="mt-0.5 shrink-0 text-red-600 sm:mt-0" />
+              )}
+              {/* Phone: date | time taken, type | kept, then the locations. Wider screens: one line */}
+              <div className="grid min-w-0 flex-1 grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 sm:flex sm:gap-x-4">
+                <span className="text-sm font-medium sm:order-1 sm:w-40 sm:shrink-0 sm:font-normal">{when(r.startedAt)}</span>
+                <span className="text-right text-xs text-gray-500 sm:order-5">{duration(r)}</span>
+                <span className="text-sm text-gray-600 sm:order-2 sm:w-32 sm:shrink-0">{typeLabel(r)}</span>
+                <span className="flex justify-end gap-1 sm:order-4">
+                  {keptRoles(r).length > 0 ? (
+                    keptRoles(r).map((k) => (
+                      <span key={k} className="rounded-full bg-brand-50 px-2 py-0.5 text-xs text-brand-900" title="Kept by the saved backups limit">
+                        {ROLE[k]}
+                      </span>
+                    ))
+                  ) : r.results?.length && r.results.every((x) => !x.ok || x.removed) && r.ok ? (
+                    <span className="text-xs text-gray-400" title="Deleted by the saved backups limit">
+                      Removed
+                    </span>
+                  ) : null}
+                </span>
+                <span className="col-span-2 flex min-w-0 flex-wrap gap-1.5 sm:order-3 sm:flex-1">
+                  {(r.results ?? []).map((x) => (
+                    <span
+                      key={x.locationId}
+                      title={x.archiveWarning}
+                      className={`rounded-full px-2 py-0.5 text-xs ${!x.ok ? 'bg-red-50 text-red-700' : x.archiveWarning ? 'bg-amber-50 text-amber-800' : 'bg-green-50 text-green-800'}`}
+                    >
+                      {!x.ok ? '✗' : x.archiveWarning ? '⚠' : '✓'} {x.name}
                     </span>
                   ))}
+                  {!r.results?.length && !r.ok && <span className="text-xs text-red-700">Failed before copying</span>}
                 </span>
-              ) : r.results?.length && r.results.every((x) => !x.ok || x.removed) && r.ok ? (
-                <span className="text-xs text-gray-400" title="Deleted by the saved backups limit">Removed</span>
-              ) : null}
-              <span className="text-xs text-gray-500">{duration(r)}</span>
+              </div>
             </button>
           ))}
         </div>
@@ -984,12 +1137,24 @@ function RunDialog({ run, isSuper, onClose }: { run: BackupRun | null; isSuper: 
                 ) : x.removed ? (
                   <div className="mt-1 text-xs text-gray-500">Removed by the saved backups limit</div>
                 ) : null}
+                {x.archive && (
+                  <div className="mt-1 text-xs text-gray-600">
+                    Archive included{isSuper ? ` · snapshot ${x.archive.snapshot} · added ${size(x.archive.bytesAdded)}` : ''}
+                  </div>
+                )}
+                {x.archiveWarning && <div className="mt-1 rounded-lg bg-amber-50 px-2 py-1 text-xs text-amber-900">⚠ {x.archiveWarning}</div>}
                 {isSuper && (
                   <div className="mt-1 space-y-0.5 text-xs text-gray-600">
                     <div className="font-mono">{x.path}</div>
                     {x.ok ? (
                       <div>
-                        Snapshot <span className="font-mono">{x.snapshot}</span> · added {size(x.bytesAdded)}
+                        {x.snapshot ? (
+                          <>
+                            Snapshot <span className="font-mono">{x.snapshot}</span> · added {size(x.bytesAdded)}
+                          </>
+                        ) : (
+                          'Archive only'
+                        )}
                         {x.repoSize !== undefined ? ` · location size ${size(x.repoSize)}, ${x.snapshotCount ?? '?'} backups saved` : ''}
                       </div>
                     ) : (

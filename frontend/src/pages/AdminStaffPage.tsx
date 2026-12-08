@@ -1,8 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, Check, CheckCircle2, Copy, Download, HardDrive, KeyRound, LockOpen, LogOut, Mail, MoreVertical, RotateCcw, Search, Smartphone, UserPlus, Users } from 'lucide-react'
+import { Ban, Check, CheckCircle2, Copy, Download, HardDrive, KeyRound, LockOpen, LogOut, Mail, MoreVertical, RotateCcw, Search, ShieldCheck, Smartphone, UserPlus, Users } from 'lucide-react'
 import { useRef, useState, type FormEvent } from 'react'
 import { useAuth } from 'react-oidc-context'
-import { adminApi, type AppPassword, type CreatedStaff, type StaffMember } from '../api/admin'
+import { adminApi, givableRoles, ROLE_LABEL, type AppPassword, type CreatedStaff, type StaffMember, type StaffRole } from '../api/admin'
 import AppLayout from '../components/AppLayout'
 import Avatar from '../components/Avatar'
 import Dialog from '../components/Dialog'
@@ -62,6 +62,7 @@ export default function AdminStaffPage() {
   const [password, setPassword] = useState<CreatedStaff | null>(null)
   const [recovery, setRecovery] = useState<{ person: StaffMember; email: string } | null>(null)
   const [apps, setApps] = useState<StaffMember | null>(null)
+  const [roleFor, setRoleFor] = useState<StaffMember | null>(null)
 
   const { data: staff = [], isLoading, error } = useQuery({
     queryKey: ['admin', 'staff', query],
@@ -126,6 +127,7 @@ export default function AdminStaffPage() {
         },
       })
     if (p.status !== 'left') items.push({ label: 'Reset password', icon: <KeyRound size={18} />, onClick: () => setPending({ kind: 'reset', person: p }) })
+    if (p.status !== 'left' && givableRoles(myLevel).length) items.push({ label: 'Change role', icon: <ShieldCheck size={18} />, onClick: () => setRoleFor(p) })
     if (p.status !== 'left' && p.mailbox) items.push({ label: 'App passwords', icon: <Smartphone size={18} />, onClick: () => setApps(p) })
     if (isAdmin && p.status !== 'left') items.push({ label: 'Recovery email', icon: <Mail size={18} />, onClick: () => setRecovery({ person: p, email: p.recoveryEmail ?? '' }) })
     if (isAdmin && p.mailbox && p.status === 'active') items.push({ label: 'Change mailbox size', icon: <HardDrive size={18} />, onClick: () => setPending({ kind: 'quota', person: p }) })
@@ -186,6 +188,9 @@ export default function AdminStaffPage() {
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium">
                       {fullName(p)} {isMe && <span className="text-xs font-normal text-gray-400">(you)</span>}
+                      {p.role && p.role !== 'staff' && (
+                        <span className="ml-2 rounded-full bg-brand-50 px-2 py-0.5 align-middle text-xs font-medium text-brand-800">{ROLE_LABEL[p.role]}</span>
+                      )}
                     </div>
                     <div className="truncate text-gray-500">{p.email}</div>
                     {p.status !== 'left' && (
@@ -265,7 +270,8 @@ export default function AdminStaffPage() {
       {/* App passwords (helpdesk and up): see them, remove all for a lost phone */}
       <AppPasswordsDialog person={apps} onClose={() => setApps(null)} getToken={() => token.current} />
 
-      <AddStaffDialog open={adding} onClose={() => setAdding(false)} getToken={() => token.current} />
+      <AddStaffDialog open={adding} onClose={() => setAdding(false)} getToken={() => token.current} myLevel={myLevel} />
+      <RoleDialog person={roleFor} myLevel={myLevel} onClose={() => setRoleFor(null)} getToken={() => token.current} />
 
       {/* Confirm: suspend / unsuspend / deactivate / reactivate / reset */}
       <Dialog
@@ -429,13 +435,15 @@ function PasswordBox({ result, onDone }: { result: CreatedStaff; onDone: () => v
   )
 }
 
-function AddStaffDialog({ open, onClose, getToken }: { open: boolean; onClose: () => void; getToken: () => string }) {
+function AddStaffDialog({ open, onClose, getToken, myLevel }: { open: boolean; onClose: () => void; getToken: () => string; myLevel: number }) {
   const qc = useQueryClient()
   const { notify } = useNotice()
   const [firstName, setFirstName] = useState('')
   const [lastName, setLastName] = useState('')
   const [username, setUsername] = useState('')
   const [quotaGB, setQuotaGB] = useState(2)
+  const [role, setRole] = useState<StaffRole>('staff')
+  const [superOk, setSuperOk] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [created, setCreated] = useState<CreatedStaff | null>(null)
@@ -448,6 +456,8 @@ function AddStaffDialog({ open, onClose, getToken }: { open: boolean; onClose: (
       setLastName('')
       setUsername('')
       setQuotaGB(2)
+      setRole('staff')
+      setSuperOk(false)
       setError('')
       setCreated(null)
     }, 250)
@@ -458,7 +468,7 @@ function AddStaffDialog({ open, onClose, getToken }: { open: boolean; onClose: (
     setError('')
     setBusy(true)
     try {
-      const result = await adminApi.createStaff(getToken(), { firstName, lastName, username: username.trim() || undefined, quotaGB })
+      const result = await adminApi.createStaff(getToken(), { firstName, lastName, username: username.trim() || undefined, quotaGB, role })
       setCreated(result)
       qc.invalidateQueries({ queryKey: ['admin', 'staff'] })
       notify(`${result.email} created`)
@@ -498,8 +508,26 @@ function AddStaffDialog({ open, onClose, getToken }: { open: boolean; onClose: (
               ))}
             </select>
           </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="text-gray-700">Role</span>
+            <select
+              className="rounded-xl bg-gray-50 px-3 py-2 ring-1 ring-gray-200"
+              value={role}
+              onChange={(e) => {
+                setRole(e.target.value as StaffRole)
+                setSuperOk(false)
+              }}
+            >
+              {givableRoles(myLevel).map((r) => (
+                <option key={r} value={r}>
+                  {ROLE_LABEL[r]}
+                </option>
+              ))}
+            </select>
+          </label>
+          {role === 'super-admin' && <SuperAdminWarning checked={superOk} onChange={setSuperOk} />}
           {error && <p className="rounded-xl bg-red-50 p-3 text-red-800">{error}</p>}
-          <button disabled={busy} className="w-full rounded-full bg-brand-800 px-4 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-50">
+          <button disabled={busy || (role === 'super-admin' && !superOk)} className="w-full rounded-full bg-brand-800 px-4 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-50">
             {busy ? 'Creating…' : 'Create staff'}
           </button>
         </form>
@@ -596,6 +624,92 @@ function AppPasswordsDialog({ person, onClose, getToken }: { person: StaffMember
             </button>
             <button disabled={busy || list.length === 0} className="rounded-full bg-red-600 px-5 py-2.5 font-medium text-white hover:bg-red-700 disabled:opacity-40" onClick={removeAll}>
               {busy ? 'Removing…' : 'Remove all'}
+            </button>
+          </div>
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
+
+function SuperAdminWarning({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="flex cursor-pointer gap-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-amber-200">
+      <input type="checkbox" className="mt-0.5 h-4 w-4 accent-amber-700" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span>A super admin can do everything, including managing other super admins, exporting mailboxes and changing archive and backup settings. I understand.</span>
+    </label>
+  )
+}
+
+// Change role: one role per person; only roles below your own level (a super admin may also give super admin)
+function RoleDialog({ person, myLevel, onClose, getToken }: { person: StaffMember | null; myLevel: number; onClose: () => void; getToken: () => string }) {
+  const qc = useQueryClient()
+  const { notify, fail } = useNotice()
+  const current: StaffRole = person?.role ?? 'staff'
+  const [role, setRole] = useState<StaffRole>(current)
+  const [superOk, setSuperOk] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [forId, setForId] = useState<string | null>(null)
+  if ((person?.id ?? null) !== forId) {
+    // opened for someone else: start from their current role
+    setForId(person?.id ?? null)
+    setRole(current)
+    setSuperOk(false)
+  }
+
+  async function save() {
+    if (!person) return
+    setBusy(true)
+    try {
+      await adminApi.setStaffRole(getToken(), person.id, role)
+      await qc.invalidateQueries({ queryKey: ['admin', 'staff'] })
+      notify(`${fullName(person)} is now ${ROLE_LABEL[role]}. They were signed out and get the new role at the next sign-in.`)
+      onClose()
+    } catch (e) {
+      fail(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog open={!!person} title="Change role" onClose={() => !busy && onClose()}>
+      {person && (
+        <div className="space-y-4">
+          <p className="text-sm text-gray-600">
+            {fullName(person)} · now <b>{ROLE_LABEL[current]}</b>
+          </p>
+          <div className="space-y-2">
+            {givableRoles(myLevel).map((r) => (
+              <label key={r} className={`flex cursor-pointer items-center gap-3 rounded-xl p-3 ring-1 ${role === r ? 'bg-brand-50 ring-brand-300' : 'ring-gray-200 hover:bg-gray-50'}`}>
+                <input
+                  type="radio"
+                  name="role"
+                  className="accent-brand-700"
+                  checked={role === r}
+                  onChange={() => {
+                    setRole(r)
+                    setSuperOk(false)
+                  }}
+                />
+                <span className="flex-1 font-medium">{ROLE_LABEL[r]}</span>
+                {r === current && <span className="text-xs text-gray-500">current</span>}
+              </label>
+            ))}
+          </div>
+          {role === 'super-admin' && role !== current && <SuperAdminWarning checked={superOk} onChange={setSuperOk} />}
+          <p className="text-xs text-gray-500">They are signed out, and get the new role when they sign in again.</p>
+          <div className="flex justify-end gap-2">
+            <button disabled={busy} className="rounded-full px-4 py-2.5 text-gray-700 hover:bg-gray-100" onClick={onClose}>
+              Cancel
+            </button>
+            <button
+              disabled={busy || role === current || (role === 'super-admin' && !superOk)}
+              className="rounded-full bg-brand-800 px-5 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-40"
+              onClick={save}
+            >
+              {busy ? 'Saving…' : 'Save role'}
             </button>
           </div>
         </div>

@@ -11,6 +11,11 @@ infra/archive-locations/
 infra/backup/archive-running.json
 infra/backup/backup-waiting.json
 
+# ===== Office box simulation =====
+infra/officebox-sim/
+infra/office-box/cleanup.env
+infra/office-box/cleanup-state.json
+
 # ===== Frontend (React + Vite) =====
 node_modules/
 frontend/dist/
@@ -39,4 +44,10 @@ Thumbs.db
 desktop.ini
 
 # ===== Claude files (kept in their own repo) =====
-CLAUDE.md
+CLAUDE.mdinfra/backup/archive-paths.json
+__pycache__/
+infra/backup/archive-paths.json
+infra/backup/officebox-report.json
+infra/office-box/cleanup.env
+infra/office-box/cleanup-state.json
+infra/officebox-sim/

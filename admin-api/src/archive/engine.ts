@@ -93,7 +93,17 @@ export async function readSettings(): Promise<ArchiveSettings> {
   return s
 }
 export const locOf = (s: ArchiveSettings, id: string) => s.locations.find((l) => l.id === id)
-export const saveSettings = (s: ArchiveSettings) => writeJson(SETTINGS(), s)
+// Also tells the backup runner (host) which folders hold the archive ("Archive" ticked on a backup location)
+export async function saveSettings(s: ArchiveSettings) {
+  await writeJson(SETTINGS(), s)
+  await publishArchivePaths(s)
+}
+export async function publishArchivePaths(s?: ArchiveSettings) {
+  const settings = s ?? (await readSettings())
+  await writeJson(join(cfg.backupDir, 'archive-paths.json'), { root: cfg.archiveRoot, paths: settings.locations.map((l) => l.path), at: new Date().toISOString() }).catch((e) =>
+    console.error('archive paths for the backup runner:', e),
+  )
+}
 let state: State | null = null
 export async function readState(): Promise<State> {
   state ??= await readJson<State>(STATE(), { lastNight: null, current: null, history: [], copy: null, copyHistory: [] })
@@ -358,6 +368,7 @@ export async function startArchiveScheduler() {
   }
   await saveState()
   await setActive(false)
+  await publishArchivePaths()
 
   const tick = async () => {
     if (active) return

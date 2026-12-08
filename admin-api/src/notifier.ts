@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { cfg, ROLES } from './config.js'
 import { kc } from './keycloak.js'
 import { readSettings, readStatus, type BackupRun } from './routes/backups.js'
-import { alertBackupFailed } from './monitor.js'
+import { alertBackupFailed, alertBackupWarning } from './monitor.js'
 import { accountForAddress, importToInbox } from './stalwart.js'
 
 // Backup notifications, delivered straight into every super admin's Inbox (no SMTP, so never in Spam).
@@ -97,6 +97,14 @@ export async function checkBackups() {
         ].join('\n'),
       )
     }
+    seen.add(r.id)
+  }
+  // A backup that worked, but the archive (partly) wasn't included: alert too (the archive may be the only copy of old mail)
+  for (const r of history.filter((h) => h.ok && !seen.has(h.id) && h.results?.some((x) => x.archiveWarning)).reverse()) {
+    await alertBackupWarning(
+      `${type(r)} on ${r.startedAt.replace('T', ' ')}: the mail backup is OK, but the archive was not (fully) included\n` +
+        r.results!.filter((x) => x.archiveWarning).map((x) => `${x.name}: ${x.archiveWarning}`).join('\n'),
+    ).catch((e) => console.error('telegram archive backup alert:', e))
     seen.add(r.id)
   }
   for (const r of history) seen.add(r.id)

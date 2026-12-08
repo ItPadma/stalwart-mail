@@ -1,0 +1,7 @@
+[Unit]
+Description=Office mail: clean up old backups on this office box (limits from the mail server)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/office-mail-cleanup/cleanup.py

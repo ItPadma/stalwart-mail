@@ -25,6 +25,42 @@ export function levelOf(roles: readonly string[]) {
   return 0
 }
 const canManage = (actor: number, target: number) => actor > target || (actor === 3 && target === 3)
+
+// Roles on the Staff page: one per person. You can give a role below your own level; a super admin can also give super admin.
+//   Super admin, Admin <- super admin · Helpdesk, Monitoring, Auditor <- admin + super admin · Staff <- helpdesk and up
+export const ROLE_CHOICES = ['staff', 'helpdesk', 'monitoring', 'auditor', 'admin', 'super-admin'] as const
+export type RoleChoice = (typeof ROLE_CHOICES)[number]
+const KC_ROLE: Record<Exclude<RoleChoice, 'staff'>, string> = {
+  helpdesk: ROLES.helpdesk,
+  monitoring: ROLES.monitoring,
+  auditor: ROLES.auditor,
+  admin: ROLES.admin,
+  'super-admin': ROLES.superAdmin,
+}
+const ROLE_LEVEL: Record<RoleChoice, number> = { staff: 0, helpdesk: 1, monitoring: 1, auditor: 1, admin: 2, 'super-admin': 3 }
+const ROLE_TEXT: Record<RoleChoice, string> = { staff: 'Staff', helpdesk: 'Helpdesk', monitoring: 'Monitoring', auditor: 'Auditor', admin: 'Admin', 'super-admin': 'Super admin' }
+export const canGive = (actor: number, role: RoleChoice) => ROLE_LEVEL[role] < actor || (actor === 3 && role === 'super-admin')
+export function roleOf(roles: readonly string[]): RoleChoice {
+  if (roles.includes(ROLES.superAdmin)) return 'super-admin'
+  if (roles.includes(ROLES.admin)) return 'admin'
+  if (roles.includes(ROLES.helpdesk)) return 'helpdesk'
+  if (roles.includes(ROLES.monitoring)) return 'monitoring'
+  if (roles.includes(ROLES.auditor)) return 'auditor'
+  return 'staff'
+}
+
+// Replace the person's mail-* realm roles with exactly one (none = Staff)
+async function setRole(client: Awaited<ReturnType<typeof kc>>, userId: string, role: RoleChoice) {
+  const mine = (await client.users.listRealmRoleMappings({ id: userId })).filter((r) => (Object.values(ROLES) as string[]).includes(r.name ?? ''))
+  const want = role === 'staff' ? null : KC_ROLE[role]
+  const drop = mine.filter((r) => r.name !== want)
+  if (drop.length) await client.users.delRealmRoleMappings({ id: userId, roles: drop.map((r) => ({ id: r.id!, name: r.name! })) })
+  if (want && !mine.some((r) => r.name === want)) {
+    const r = await client.roles.findOneByName({ name: want })
+    if (!r?.id) throw new Error(`The Keycloak role "${want}" does not exist in the realm.`)
+    await client.users.addRealmRoleMappings({ id: userId, roles: [{ id: r.id, name: want }] })
+  }
+}
 const HELPDESK_UP = [ROLES.superAdmin, ROLES.admin, ROLES.helpdesk]
 
 type Status = 'active' | 'disabled' | 'left'
@@ -56,6 +92,9 @@ staff.get('/', requireRole(...HELPDESK_UP), async (req, res) => {
   const me = res.locals.admin as Admin
   const myLevel = levelOf(me.roles)
   const levelOfId = (id?: string) => (superIds.has(id) ? 3 : adminOnlyIds.has(id) ? 2 : level1Ids.has(id) ? 1 : 0)
+  const [helpIds, monIds, audIds] = [ids(helpdesk), ids(monitoring), ids(auditors)]
+  const roleOfId = (id?: string): RoleChoice =>
+    superIds.has(id) ? 'super-admin' : adminOnlyIds.has(id) ? 'admin' : helpIds.has(id) ? 'helpdesk' : monIds.has(id) ? 'monitoring' : audIds.has(id) ? 'auditor' : 'staff'
   const locked = await lockedIds(users.map((u) => u.id!).filter(Boolean))
 
   res.json(
@@ -77,6 +116,7 @@ staff.get('/', requireRole(...HELPDESK_UP), async (req, res) => {
           status,
           isAdmin: adminIds.has(u.id),
           level: levelOfId(u.id), // 0 staff, 1 helpdesk/monitoring/auditor, 2 admin, 3 super admin
+          role: roleOfId(u.id),
           locked: locked.has(u.id!), // too many wrong passwords: Keycloak blocks sign-in for a while
           recoveryEmail: recoveryOf(u),
           createdAt: u.createdTimestamp ?? null,
@@ -112,6 +152,7 @@ const CreateStaff = z.object({
     .max(64)
     .optional(),
   quotaGB: z.number().min(0.5).max(100).default(cfg.defaultQuotaGB),
+  role: z.enum(ROLE_CHOICES).default('staff'),
 })
 
 // POST /admin-api/staff  -> Keycloak user (temporary password) + Stalwart mailbox with quota.
@@ -121,6 +162,7 @@ staff.post('/', requireRole(...ADMINS), async (req, res) => {
   const parsed = CreateStaff.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join('; ') })
   const input = parsed.data
+  if (!canGive(levelOf(admin.roles), input.role)) return res.status(403).json({ error: `You can't give the ${ROLE_TEXT[input.role]} role.` })
   const username = input.username || usernameFrom(input.firstName, input.lastName)
   if (!username) return res.status(400).json({ error: 'Could not make a username from that name' })
   if (username.startsWith(LEFT_PREFIX)) return res.status(400).json({ error: `Usernames cannot start with "${LEFT_PREFIX}"` })
@@ -145,6 +187,7 @@ staff.post('/', requireRole(...ADMINS), async (req, res) => {
       credentials: [{ type: 'password', value: password, temporary: true }],
     })
     keycloakId = created.id
+    if (input.role !== 'staff') await setRole(client, created.id, input.role)
     await createUser({ name: username, description: `${input.firstName} ${input.lastName}`.trim(), quotaBytes: Math.round(input.quotaGB * GB) })
   } catch (e) {
     if (keycloakId) await client.users.del({ id: keycloakId }).catch(() => {}) // undo step 1
@@ -152,7 +195,7 @@ staff.post('/', requireRole(...ADMINS), async (req, res) => {
     throw e
   }
 
-  await audit(admin, 'staff.create', email, 'ok', `quota ${input.quotaGB} GB`)
+  await audit(admin, 'staff.create', email, 'ok', `quota ${input.quotaGB} GB, role ${ROLE_TEXT[input.role]}`)
   res.status(201).json({ username, email, temporaryPassword: password })
 })
 
@@ -181,6 +224,27 @@ async function loadTarget(rawId: string | string[], res: Response) {
   }
   return { client, user, email, username: user.username, admin }
 }
+
+// PUT /:id/role { role } -> one role; signed out everywhere so it takes effect at once
+staff.put('/:id/role', requireRole(...HELPDESK_UP), async (req, res) => {
+  const body = z.object({ role: z.enum(ROLE_CHOICES) }).safeParse(req.body)
+  if (!body.success) return res.status(400).json({ error: 'Choose a role.' })
+  const t = await loadTarget(req.params.id, res)
+  if (!t) return
+  const role = body.data.role
+  if (!canGive(levelOf(t.admin.roles), role)) return res.status(403).json({ error: `You can't give the ${ROLE_TEXT[role]} role.` })
+  const before = roleOf((await t.client.users.listRealmRoleMappings({ id: t.user.id! })).map((r) => r.name ?? ''))
+  if (before === role) return res.json({ role })
+  try {
+    await setRole(t.client, t.user.id!, role)
+    await t.client.users.logout({ id: t.user.id! })
+  } catch (e) {
+    await audit(t.admin, 'staff.role', t.email, 'failed', `${ROLE_TEXT[before]} → ${ROLE_TEXT[role]}: ${String(e)}`)
+    throw e
+  }
+  await audit(t.admin, 'staff.role', t.email, 'ok', `${ROLE_TEXT[before]} → ${ROLE_TEXT[role]} (signed out to apply)`)
+  res.json({ role })
+})
 
 // POST /:id/reset-password -> new temporary password, must be changed, signed out everywhere
 staff.post('/:id/reset-password', requireRole(...HELPDESK_UP), async (req, res) => {

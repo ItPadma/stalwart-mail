@@ -46,6 +46,8 @@ export const cfg = {
   // First-time default location (only used until locations are saved on the Archive page)
   archiveDefaultPath: process.env.ARCHIVE_DEFAULT_PATH ?? `${process.env.ARCHIVE_ROOT ?? '/archive-locations'}/local`,
   archiveDatabaseUrl: process.env.ARCHIVE_DATABASE_URL ?? '',
+  // The office box (office PC) uses this to read its cleanup settings and send reports (Backups page)
+  officeboxToken: process.env.OFFICEBOX_TOKEN ?? '',
   // Laptop testing only: archive mail older than N days instead of the years chosen on the page. Never on the live server.
   archiveAfterDays: Number(process.env.ARCHIVE_AFTER_DAYS ?? 0) || null,
   // Monitoring (Admin › Monitoring)

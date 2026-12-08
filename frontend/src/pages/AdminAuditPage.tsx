@@ -60,6 +60,7 @@ const ACTION: Record<string, string> = {
   'archive.location.edit': 'Edited an archive location',
   'archive.location.remove': 'Removed an archive location',
   'backup.run': 'Started a backup',
+  'backup.officebox.cleanup': 'Office box cleanup',
   'backup.schedule': 'Changed backup schedule',
   'backup.location.add': 'Added backup location',
   'backup.location.edit': 'Changed backup location',
@@ -79,6 +80,7 @@ const ACTION: Record<string, string> = {
   'account.appPassword.create': 'Created an app password',
   'account.appPassword.remove': 'Removed an app password',
   'staff.appPasswords.remove': 'Removed all app passwords',
+  'staff.role': 'Changed role',
   'staff.appPassword.remove': 'Removed an app password of someone',
   'account.recoveryEmail.remove': 'Removed own recovery email',
   'password.reset.request': 'Asked for a reset link',
@@ -237,7 +239,28 @@ export default function AdminAuditPage() {
               </p>
               {/* Own scroll box: the page itself stays short, the header row stays visible */}
               <div ref={box} className={`max-h-[max(20rem,calc(100dvh_-_24rem))] overflow-auto transition-opacity ${isFetching ? 'opacity-60' : ''}`}>
-              <table className="w-full min-w-[72rem] text-sm">
+              {/* Phone: one card per entry (the table would need sideways scrolling) */}
+              <ul className="divide-y divide-gray-100 sm:hidden">
+                {rows.map((e, i) => (
+                  <li key={`m-${e.time}-${i}`}>
+                    <button className="w-full px-4 py-3 text-left hover:bg-gray-50" onClick={() => setOpen(e)}>
+                      <div className="flex items-start justify-between gap-3">
+                        <span className={`flex min-w-0 items-center gap-1.5 text-sm font-medium ${e.result === 'failed' ? 'text-red-700' : 'text-gray-900'}`}>
+                          {e.result === 'failed' && <XCircle size={14} className="shrink-0 text-red-600" />}
+                          <span className="truncate">{label(e.action)}{e.result === 'failed' ? ' (failed)' : ''}</span>
+                        </span>
+                        <span className="shrink-0 text-xs text-gray-500">{when(e.time)}</span>
+                      </div>
+                      <div className="mt-0.5 truncate text-sm text-gray-600">
+                        {e.actor}
+                        {e.target ? ` → ${e.target}` : ''}
+                      </div>
+                      {e.detail && <div className="mt-0.5 line-clamp-2 break-words text-xs text-gray-500">{e.detail}</div>}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <table className="hidden w-full min-w-[72rem] text-sm sm:table">
                 <thead className="sticky top-0 z-10 bg-gray-50 text-gray-500 shadow-[inset_0_-1px_0_var(--color-gray-200)]">
                   <tr>
                     <th className="px-4 py-2.5 text-center font-medium">Time</th>

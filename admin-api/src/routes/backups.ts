@@ -23,12 +23,14 @@ export type LocationResult = {
   bytesAdded?: number
   repoSize?: number
   snapshotCount?: number
-  keptAs?: string[] // Saved backups limit: latest | daily | weekly | monthly | yearly
+  keptAs?: string[] // Saved backups limit: latest | manual | daily | weekly | monthly | yearly | archive
   removed?: boolean // deleted by the Saved backups limit
+  archive?: { snapshot: string; bytesAdded: number; folders: string[] } // the archive folders, with the Daily backup
+  archiveWarning?: string // archive (partly) not included: the mail backup still counts
 }
 export type BackupRun = {
   id: string
-  reason: 'scheduled' | 'nightly' | 'weekly' | 'monthly' | 'yearly' | 'manual'
+  reason: 'scheduled' | 'nightly' | 'weekly' | 'monthly' | 'yearly' | 'manual' | 'archive'
   covers?: string[] // plans set for the same time that this one backup counts for
   kind: 'quick' | 'full'
   requestedBy: string
@@ -48,21 +50,37 @@ const Keep = z.object({
   weekly: z.number().int().min(0).max(260),
   monthly: z.number().int().min(0).max(240),
   yearly: z.number().int().min(0).max(50),
+  archive: z.number().int().min(0).max(365).default(7), // archive backups (newest N), when "Back up the archive here" is on
+  manual: z.number().int().min(0).max(100).default(3), // "Back up now" / full backups (newest N), their own row
 })
+export const OFFICE_URL = /^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?\/[A-Za-z0-9._-]+$/
 const Location = z.object({
   id: z.string().regex(/^[a-z0-9-]{1,40}$/),
   isDefault: z.boolean().optional(), // the "Default backup": always on, always every-N-hours + nightly
   name: z.string().trim().min(1).max(40),
-  path: z.string().trim().regex(/^\/[A-Za-z0-9._\-/]+$/, 'Folder must be a full path on the server without spaces, e.g. /mnt/backup-disk/restic-repo'),
+  // folder: a restic folder on this server. office: the office PC's restic REST server (add-only), path = its address
+  type: z.enum(['folder', 'office']).default('folder'),
+  path: z.string().trim().max(200),
+  cleanupAt: z.string().regex(/^(19|2[0-3]|0[0-4]):[0-5]\d$/, 'Cleanup times must be between 19:00 and 04:30').default('23:30'), // office box: when it cleans up itself
   enabled: z.boolean(),
-  use: z.object({ quick: z.boolean(), nightly: z.boolean(), weekly: z.boolean(), monthly: z.boolean(), yearly: z.boolean(), manual: z.boolean() }),
+  use: z.object({ quick: z.boolean(), nightly: z.boolean(), weekly: z.boolean(), monthly: z.boolean(), yearly: z.boolean(), manual: z.boolean(), archive: z.boolean().default(false) }),
   keep: Keep,
 }).superRefine((l, ctx) => {
   const k = l.keep
-  // Default backup: at least 1 in every row (yearly can be 0). Other locations: any row can be 0, but not all of them.
-  if (l.isDefault && !(k.interval >= 1 && k.daily >= 1 && k.weekly >= 1 && k.monthly >= 1))
-    ctx.addIssue({ code: 'custom', path: ['keep'], message: 'Default backup: saved backups limit must be at least 1 for each row (yearly can be 0)' })
-  if (!l.isDefault && k.interval + k.daily + k.weekly + k.monthly + k.yearly < 1)
+  if (l.type === 'office' ? !OFFICE_URL.test(l.path) : !/^\/[A-Za-z0-9._\-/]+$/.test(l.path))
+    ctx.addIssue({
+      code: 'custom',
+      path: ['path'],
+      message: l.type === 'office' ? 'Office box address: like http://10.8.0.2:8000/mail (no login in it: that is in .env)' : 'Folder must be a full path on the server without spaces, e.g. /mnt/backup-disk/restic-repo',
+    })
+  // Default backup: always Periodic + Daily, at least 1 each (the 1-week minimum). Weekly / Monthly / Yearly are optional.
+  // Other locations: any row can be 0, but not all of them.
+  if (l.isDefault && !(l.use.quick && l.use.nightly && k.interval >= 1 && k.daily >= 1))
+    ctx.addIssue({ code: 'custom', path: ['keep'], message: 'Default backup: it always receives Periodic and Daily backups, and keeps at least 1 of each' })
+  if (l.use.manual && k.manual < 1) ctx.addIssue({ code: 'custom', path: ['keep'], message: 'Manual backups: keep at least 1' })
+  if (l.use.archive && k.archive < 1)
+    ctx.addIssue({ code: 'custom', path: ['keep'], message: 'Archive backups: keep at least 1' })
+  if (!l.isDefault && k.interval + k.daily + k.weekly + k.monthly + k.yearly + (l.use.manual ? k.manual : 0) + (l.use.archive ? k.archive : 0) < 1)
     ctx.addIssue({ code: 'custom', path: ['keep'], message: 'Saved backups limit: keep at least 1 backup in one of the rows' })
 })
 const Notify = z.object({ report: z.boolean(), alert: z.boolean() })
@@ -83,6 +101,8 @@ export const Settings = z
       yearlyDay: z.enum(['jan1', 'dec31']).default('dec31'),
       yearlyAt: z.string().regex(/^(19|2[0-3]|0[0-4]):[0-5]\d$/, 'Backup times must be between 19:00 and 04:30').default('04:00'),
       yearlyPause: z.boolean().default(true),
+      // The archive backup: once a day at its own night time, never stops mail
+      archiveAt: z.string().regex(/^(19|2[0-3]|0[0-4]):[0-5]\d$/, 'Backup times must be between 19:00 and 04:30').default('03:00'),
     }),
     locations: z.array(Location).min(1).max(5),
     notify: Notify,
@@ -95,21 +115,22 @@ export const Settings = z
     if (paths.size !== s.locations.length) ctx.addIssue({ code: 'custom', message: 'Two locations use the same folder' })
     const defaults = s.locations.filter((l) => l.isDefault)
     if (defaults.length !== 1) ctx.addIssue({ code: 'custom', message: 'There must be exactly one Default backup location' })
-    else if (!defaults[0].enabled || !(['quick', 'nightly', 'weekly', 'monthly', 'yearly'] as const).every((t) => defaults[0].use[t]))
-      ctx.addIssue({ code: 'custom', message: 'The Default backup is always on and always receives periodic, daily, weekly, monthly and yearly backups' })
+    else if (!defaults[0].enabled || !(['quick', 'nightly'] as const).every((t) => defaults[0].use[t]))
+      ctx.addIssue({ code: 'custom', message: 'The Default backup is always on and always receives periodic and daily backups' })
+    else if (defaults[0].type === 'office') ctx.addIssue({ code: 'custom', message: 'The Default backup must be a folder on this server' })
     if (!s.locations.some((l) => l.enabled && l.use.manual)) ctx.addIssue({ code: 'custom', message: 'At least one switched-on location must receive manual backups' })
   })
 export type BackupSettings = z.infer<typeof Settings>
 
 const file = (name: string) => join(cfg.backupDir, name)
-async function readJson<T>(name: string, fallback: T): Promise<T> {
+export async function readJson<T>(name: string, fallback: T): Promise<T> {
   try {
     return JSON.parse(await readFile(file(name), 'utf8')) as T
   } catch {
     return fallback
   }
 }
-async function writeJson(name: string, data: unknown) {
+export async function writeJson(name: string, data: unknown) {
   const tmp = file(`${name}.tmp`)
   await writeFile(tmp, JSON.stringify(data, null, 2))
   await rename(tmp, file(name))
@@ -126,16 +147,19 @@ export async function readSettings(): Promise<BackupSettings | null> {
       schedule: {
         intervalHours: raw.intervalHours ?? 4, nightlyAt: raw.nightlyAt ?? '02:00', nightlyPause: raw.nightlyPause ?? true,
         weeklyDay: 7, weeklyAt: '03:00', weeklyPause: true, monthlyDay: 'last', monthlyAt: '03:30', monthlyPause: true, yearlyDay: 'dec31', yearlyAt: '04:00', yearlyPause: true,
+        archiveAt: '03:00',
       },
       locations: [
         {
           id: 'local',
           name: 'Default backup',
           isDefault: true,
+          type: 'folder' as const,
+          cleanupAt: '23:30',
           path: raw.location,
           enabled: true,
-          use: { quick: true, nightly: true, weekly: true, monthly: true, yearly: true, manual: true },
-          keep: { interval: k.last ?? 6, daily: k.daily ?? 7, weekly: k.weekly ?? 4, monthly: k.monthly ?? 12, yearly: k.yearly ?? 0 },
+          use: { quick: true, nightly: true, weekly: true, monthly: true, yearly: true, manual: true, archive: false },
+          keep: { interval: k.last ?? 6, daily: k.daily ?? 7, weekly: k.weekly ?? 4, monthly: k.monthly ?? 12, yearly: k.yearly ?? 0, archive: 7, manual: 3 },
         },
       ],
       notify: { report: raw.notify?.success ?? true, alert: raw.notify?.failure ?? true },
@@ -147,12 +171,16 @@ export async function readSettings(): Promise<BackupSettings | null> {
     weeklyDay: 7, weeklyAt: '03:00', weeklyPause: true,
     monthlyDay: 'last', monthlyAt: '03:30', monthlyPause: true,
     yearlyDay: 'dec31', yearlyAt: '04:00', yearlyPause: true,
+    archiveAt: '03:00',
   } as const
   s.schedule = { ...defaults, ...s.schedule } // saved before these options existed
   for (const l of s.locations ?? []) {
     // locations saved before the weekly / monthly / yearly runs existed receive them like the daily backup
     const use = l.use as Partial<typeof l.use>
-    l.use = { ...l.use, weekly: use.weekly ?? !!use.nightly, monthly: use.monthly ?? !!use.nightly, yearly: use.yearly ?? !!use.nightly }
+    l.use = { ...l.use, weekly: use.weekly ?? !!use.nightly, monthly: use.monthly ?? !!use.nightly, yearly: use.yearly ?? !!use.nightly, archive: use.archive ?? false }
+    l.keep = { ...l.keep, archive: l.keep.archive ?? 7, manual: l.keep.manual ?? 3 }
+    l.type ??= 'folder'
+    l.cleanupAt ??= '23:30'
   }
   if (s.locations?.length && !s.locations.some((l) => l.isDefault)) {
     s.locations[0] = { ...s.locations[0], isDefault: true, name: s.locations[0].name === 'Local disk' ? 'Default backup' : s.locations[0].name }
@@ -161,13 +189,13 @@ export async function readSettings(): Promise<BackupSettings | null> {
 }
 
 // ---------- Audit: every change by name, with a plain sentence ----------
-const USE_LABEL = { quick: 'Periodic', nightly: 'Daily', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly', manual: 'Manual' } as const
+const USE_LABEL = { quick: 'Periodic', nightly: 'Daily', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly', manual: 'Manual', archive: 'Archive' } as const
 const WEEKDAY = ['', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 const MONTH_DAY = { first: 'first day of the month', last: 'last day of the month' } as const
 const YEAR_DAY = { jan1: '1 January', dec31: '31 December' } as const
 const uses = (l: BackupSettings['locations'][number]) => (Object.keys(USE_LABEL) as (keyof typeof USE_LABEL)[]).filter((k) => l.use[k]).map((k) => USE_LABEL[k]).join(', ')
 const keeps = (k: BackupSettings['locations'][number]['keep']) =>
-  `periodic ${k.interval}, daily ${k.daily}, weekly ${k.weekly}, monthly ${k.monthly}, yearly ${k.yearly}`
+  `periodic ${k.interval}, manual ${k.manual ?? 3}, daily ${k.daily}, weekly ${k.weekly}, monthly ${k.monthly}, yearly ${k.yearly}, archive ${k.archive ?? 7}`
 
 export function describeChanges(a: BackupSettings | null, b: BackupSettings): [action: string, target: string, detail: string][] {
   const out: [string, string, string][] = []
@@ -176,6 +204,7 @@ export function describeChanges(a: BackupSettings | null, b: BackupSettings): [a
   if (!sa || sa.intervalHours !== sb.intervalHours) out.push(['backup.schedule', 'schedule', `Periodic backup every ${sa?.intervalHours ?? '?'} → ${sb.intervalHours} hours`])
   if (!sa || sa.nightlyAt !== sb.nightlyAt) out.push(['backup.schedule', 'schedule', `Daily backup at ${sa?.nightlyAt ?? '?'} → ${sb.nightlyAt}`])
   if (!sa || sa.nightlyPause !== sb.nightlyPause) out.push(['backup.schedule', 'schedule', `Stop mail during the daily backup: ${sb.nightlyPause ? 'on' : 'off'}`])
+  if (sa && (sa.archiveAt ?? '03:00') !== sb.archiveAt) out.push(['backup.schedule', 'schedule', `Archive backup at ${sa.archiveAt ?? '03:00'} → ${sb.archiveAt}`])
   const DAY = { weekly: (v: unknown) => WEEKDAY[Number(v ?? 7)], monthly: (v: unknown) => MONTH_DAY[(v ?? 'last') as 'first' | 'last'], yearly: (v: unknown) => YEAR_DAY[(v ?? 'dec31') as 'jan1' | 'dec31'] }
   for (const t of ['weekly', 'monthly', 'yearly'] as const) {
     const name = `${t[0].toUpperCase()}${t.slice(1)} backup`
@@ -194,7 +223,8 @@ export function describeChanges(a: BackupSettings | null, b: BackupSettings): [a
     if (o.enabled !== l.enabled) out.push([l.enabled ? 'backup.location.on' : 'backup.location.off', l.name, `Switched ${l.enabled ? 'on' : 'off'} ${l.name}`])
     const edits: string[] = []
     if (o.name !== l.name) edits.push(`name ${o.name} → ${l.name}`)
-    if (o.path !== l.path) edits.push(`folder ${o.path} → ${l.path}`)
+    if (o.path !== l.path) edits.push(`${l.type === 'office' ? 'address' : 'folder'} ${o.path} → ${l.path}`)
+    if (l.type === 'office' && (o.cleanupAt ?? '23:30') !== l.cleanupAt) edits.push(`cleanup on the office box at ${o.cleanupAt ?? '23:30'} → ${l.cleanupAt}`)
     if (uses(o) !== uses(l)) edits.push(`receives ${uses(o) || 'nothing'} → ${uses(l)}`)
     if (keeps(o.keep) !== keeps(l.keep)) edits.push(`keeps ${keeps(o.keep)} → ${keeps(l.keep)}`)
     if (edits.length) out.push(['backup.location.edit', l.name, `Changed ${o.name}: ${edits.join('; ')}`])
@@ -216,7 +246,7 @@ const forAdmin = (r: BackupRun): BackupRun => ({
   startedAt: r.startedAt,
   endedAt: r.endedAt,
   ok: r.ok,
-  results: r.results?.map((x) => ({ locationId: x.locationId, name: x.name, path: '', ok: x.ok, keptAs: x.keptAs, removed: x.removed })),
+  results: r.results?.map((x) => ({ locationId: x.locationId, name: x.name, path: '', ok: x.ok, keptAs: x.keptAs, removed: x.removed, archiveWarning: x.archiveWarning })),
 })
 
 // Label each backup with what the Saved backups limit keeps it as (from kept.json, written at each cleanup)
@@ -239,12 +269,13 @@ function labelRuns(status: BackupStatus, kept: Kept | null): BackupStatus {
 backups.get('/', requireRole(...VIEW), async (_req, res) => {
   const admin = res.locals.admin as Admin
   const isSuper = admin.roles.includes(ROLES.superAdmin)
-  const [settings, rawStatus, pending, checks, kept] = await Promise.all([
+  const [settings, rawStatus, pending, checks, kept, office] = await Promise.all([
     readSettings(),
     readStatus(),
     readJson<unknown>('run-now.json', null),
     readJson<unknown>('location-check.json', null), // written by the runner: can each folder be used?
     readJson<Kept | null>('kept.json', null), // which backups the Saved backups limit keeps, and as what
+    readJson<unknown>('officebox-report.json', null), // the office box's own cleanup reports
   ])
   const status = labelRuns(rawStatus, kept)
   res.json({
@@ -252,6 +283,7 @@ backups.get('/', requireRole(...VIEW), async (_req, res) => {
     status: isSuper ? status : { running: status.running ? forAdmin(status.running) : null, history: status.history.map(forAdmin) },
     runRequested: !!pending,
     checks: isSuper ? checks : null,
+    officeReports: isSuper ? office : null,
   })
 })
 

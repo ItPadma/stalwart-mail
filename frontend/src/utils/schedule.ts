@@ -1,6 +1,6 @@
 // Archive vs backups: which backups start within 1 hour of the archive time, and which one goes first.
 // The two never run together (the later one waits); these lines only tell people what will happen.
-export type BackupTimes = { intervalHours: number; nightlyAt: string; weeklyAt: string; monthlyAt: string; yearlyAt: string }
+export type BackupTimes = { intervalHours: number; nightlyAt: string; weeklyAt: string; monthlyAt: string; yearlyAt: string; archiveAt?: string }
 
 const min = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3))
 const hhmm = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
@@ -11,6 +11,7 @@ function backupStarts(s: BackupTimes) {
     { name: 'Weekly', at: s.weeklyAt },
     { name: 'Monthly', at: s.monthlyAt },
     { name: 'Yearly', at: s.yearlyAt },
+    ...(s.archiveAt ? [{ name: 'Archive', at: s.archiveAt }] : []),
   ]
   for (let h = 0; h < 24; h += s.intervalHours) list.push({ name: 'Periodic', at: hhmm(h * 60) })
   // one line per time: "Daily + Weekly"

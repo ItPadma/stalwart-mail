@@ -3,6 +3,7 @@ import { readFile, stat, statfs, writeFile } from 'node:fs/promises'
 import { connect } from 'node:net'
 import { join } from 'node:path'
 import { cfg } from './config.js'
+import { officeboxProblem } from './routes/officebox.js'
 import * as quarantine from './quarantine.js'
 import { queueOverview } from './stalwart.js'
 
@@ -47,6 +48,7 @@ export const ALERTS = [
   { id: 'cpu', name: 'Processor busy', rule: 'Over 90% for 10 minutes', forMinutes: 10 },
   { id: 'backup', name: 'Backup failed', rule: 'Every failed backup', forMinutes: 0 },
   { id: 'archive', name: 'Archive problem', rule: 'A failed archive run or copy', forMinutes: 0 },
+  { id: 'officebox', name: 'Office box problem', rule: 'Not reachable, cleanup failed or no cleanup report', forMinutes: 0 },
 ] as const
 export type AlertId = (typeof ALERTS)[number]['id']
 const DISK_LIMIT = 85
@@ -67,6 +69,7 @@ export type Snapshot = {
   clamav: Service
   queue: { known: boolean; waiting: number; oldestMinutes: number | null; detail: string }
   quarantine: { waiting: number }
+  officebox: string | null // problem text (Backups page: office box locations)
 }
 let last: Snapshot | null = null
 export const lastSnapshot = () => last
@@ -181,6 +184,7 @@ async function measure(): Promise<Snapshot> {
     queueOverview().catch((e) => ({ known: false as const, waiting: 0, oldestMinutes: null, detail: e instanceof Error ? e.message : String(e) })),
     quarantine.list().catch(() => []),
   ])
+  const office = await officeboxProblem().catch((e) => `Office box check failed: ${e instanceof Error ? e.message : String(e)}`)
   return {
     at: new Date().toISOString(),
     disks: d,
@@ -190,6 +194,7 @@ async function measure(): Promise<Snapshot> {
     clamav: { name: 'ClamAV (antivirus)', ok: !clam, detail: clam ?? 'running' },
     queue: q,
     quarantine: { waiting: held.length },
+    officebox: office,
   }
 }
 
@@ -206,6 +211,7 @@ function problems(s: Snapshot): Record<Exclude<AlertId, 'backup' | 'archive'>, s
     quarantine: s.quarantine.waiting > QUARANTINE_LIMIT ? `${s.quarantine.waiting} emails waiting in Admin › Quarantine` : null,
     ram: !s.ram ? undefined : s.ram.usedPct >= LOAD_LIMIT ? `Memory ${s.ram.usedPct}% used (${gb(s.ram.used)} of ${gb(s.ram.total)})` : null,
     cpu: !s.cpu ? undefined : s.cpu.usedPct >= LOAD_LIMIT ? `Processor ${s.cpu.usedPct}% busy` : null,
+    officebox: s.officebox,
   }
 }
 
@@ -246,12 +252,26 @@ async function deliver(alertId: AlertId, text: string) {
   const c = await readConfig()
   const ids = new Set(c.alerts[alertId] ?? [])
   for (const r of c.recipients.filter((x) => ids.has(x.id))) {
-    await sendTo(r.chatId, text).catch((e) => console.error(`telegram to ${r.name}:`, e instanceof Error ? e.message : e))
+    // A network hiccup ("fetch failed") must not lose an alert: 3 more tries, 5 s / 30 s / 2 min apart.
+    // A refusal from Telegram itself (e.g. bot blocked) is not retried.
+    for (const wait of [0, 5_000, 30_000, 120_000]) {
+      if (wait) await new Promise((res) => setTimeout(res, wait))
+      try {
+        await sendTo(r.chatId, text)
+        break
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        console.error(`telegram to ${r.name}${wait ? ' (retry)' : ''}:`, msg)
+        if (msg.startsWith('Telegram:')) break
+      }
+    }
   }
 }
 
 // Called by the backup notifier for every failed backup
 export const alertBackupFailed = (text: string) => deliver('backup', `🔴 Backup failed\n${text}\n\n${cfg.mailDomain} mail server`)
+// The backup worked, but the archive was not (fully) included: same recipients, amber
+export const alertBackupWarning = (text: string) => deliver('backup', `🟠 Backup warning\n${text}\n\n${cfg.mailDomain} mail server`)
 
 // Called by the archive for a failed run / copy, or a location that can't be used
 export const alertArchive = (text: string) => deliver('archive', `🟠 Archive problem\n${text}\n\n${cfg.mailDomain} mail server`)

@@ -83,6 +83,7 @@ services:
       ARCHIVE_DATABASE_URL: postgres://mail_archive:${ARCHIVE_DB_PASSWORD}@postgres:5432/mail_archive
       ARCHIVE_AFTER_DAYS: ${ARCHIVE_AFTER_DAYS:-}
       ARCHIVE_ALLOWED_PATHS: /mnt
+      OFFICEBOX_TOKEN: ${OFFICEBOX_TOKEN}
     volumes:
       - admin-audit:/data
       - ./nginx/certs/ca.crt:/certs/ca.crt:ro          # ← new: trust our test CA
@@ -108,6 +109,16 @@ services:
         aliases:                # containers find these names through nginx too
           - mail.company.test
           - auth.company.test
+          
+  officebox-sim:
+    image: restic/rest-server:latest
+    environment:
+      OPTIONS: "--append-only"
+    volumes:
+      - ./officebox-sim:/data
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
 
 volumes:
   pg-data:

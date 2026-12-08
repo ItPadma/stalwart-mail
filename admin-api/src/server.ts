@@ -15,6 +15,7 @@ import { staff } from './routes/staff.js'
 import { password } from './routes/password.js'
 import { account } from './routes/account.js'
 import { archive, downloadArchiveExport } from './routes/archive.js'
+import { officebox } from './routes/officebox.js'
 import { startArchiveScheduler } from './archive/engine.js'
 
 const app = express()
@@ -35,6 +36,7 @@ app.get('/admin-api/archive-export/:token', downloadArchiveExport) // Admin › 
 
 // Forgot password: no login (the person can't sign in); rate-limited, never says whether an account exists
 app.use('/admin-api/public', password)
+app.use('/admin-api/officebox', officebox) // the office PC's cleanup (OFFICEBOX_TOKEN, no Keycloak)
 
 // Everything else needs a valid admin login
 const api = express.Router()

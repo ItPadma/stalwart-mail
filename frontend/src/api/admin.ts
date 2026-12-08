@@ -9,13 +9,20 @@ export type StaffMember = {
   status: 'active' | 'disabled' | 'left'
   isAdmin?: boolean // admin or super admin
   level?: number // 0 staff, 1 helpdesk/monitoring/auditor, 2 admin, 3 super admin
+  role?: StaffRole
   createdAt: number | null
   mailbox: { id: string; quotaBytes: number | null; usedBytes: number } | null
   locked?: boolean // too many wrong passwords: sign-in blocked for a while
   recoveryEmail?: string | null // personal address for "Forgot password"
 }
 
-export type NewStaff = { firstName: string; lastName: string; username?: string; quotaGB: number }
+// One role per person (Keycloak realm role; staff = none)
+export type StaffRole = 'staff' | 'helpdesk' | 'monitoring' | 'auditor' | 'admin' | 'super-admin'
+export const ROLE_LABEL: Record<StaffRole, string> = { staff: 'Staff', helpdesk: 'Helpdesk', monitoring: 'Monitoring', auditor: 'Auditor', admin: 'Admin', 'super-admin': 'Super admin' }
+export const ROLE_LEVEL: Record<StaffRole, number> = { staff: 0, helpdesk: 1, monitoring: 1, auditor: 1, admin: 2, 'super-admin': 3 }
+// Roles someone at `myLevel` may give (below their level; a super admin also super admin)
+export const givableRoles = (myLevel: number) => (Object.keys(ROLE_LEVEL) as StaffRole[]).filter((r) => ROLE_LEVEL[r] < myLevel || (myLevel === 3 && r === 'super-admin'))
+export type NewStaff = { firstName: string; lastName: string; username?: string; quotaGB: number; role?: StaffRole }
 export type CreatedStaff = { username: string; email: string; temporaryPassword: string }
 
 export type QuarantineReason = { type: 'virus' | 'fileType' | 'encrypted' | 'unscannable'; detail: string }
@@ -45,10 +52,12 @@ export type LocationResult = {
   snapshotCount?: number
   keptAs?: string[] // what the Saved backups limit keeps it as: latest | daily | weekly | monthly | yearly
   removed?: boolean // deleted by the Saved backups limit
+  archive?: { snapshot: string; bytesAdded: number; folders: string[] } // archive folders, with the Daily backup
+  archiveWarning?: string // archive (partly) not included; the mail backup still counts
 }
 export type BackupRun = {
   id: string
-  reason: 'scheduled' | 'nightly' | 'weekly' | 'monthly' | 'yearly' | 'manual' // nightly = the Daily backup
+  reason: 'scheduled' | 'nightly' | 'weekly' | 'monthly' | 'yearly' | 'manual' | 'archive' // nightly = the Daily backup
   covers?: string[] // plans set for the same time that this one backup counts for
   kind: 'quick' | 'full'
   requestedBy: string
@@ -60,14 +69,16 @@ export type BackupRun = {
   results?: LocationResult[]
   log?: string[]
 }
-export type BackupKeep = { interval: number; daily: number; weekly: number; monthly: number; yearly: number }
+export type BackupKeep = { interval: number; daily: number; weekly: number; monthly: number; yearly: number; archive: number; manual: number } // archive: archive backups; manual: Back up now
 export type BackupLocation = {
   id: string
   isDefault?: boolean
   name: string
+  type?: 'folder' | 'office' // office = the office PC (add-only REST server); path is then its address
   path: string
+  cleanupAt?: string // office box: when it cleans up itself (night time)
   enabled: boolean
-  use: { quick: boolean; nightly: boolean; weekly: boolean; monthly: boolean; yearly: boolean; manual: boolean }
+  use: { quick: boolean; nightly: boolean; weekly: boolean; monthly: boolean; yearly: boolean; manual: boolean; archive?: boolean } // archive: with the Daily
   keep: BackupKeep
 }
 export type BackupSettings = {
@@ -85,6 +96,7 @@ export type BackupSettings = {
     yearlyDay: 'jan1' | 'dec31'
     yearlyAt: string
     yearlyPause: boolean
+    archiveAt: string // the archive backup: once a day, never stops mail
   }
   locations: BackupLocation[]
   notify: { report: boolean; alert: boolean }
@@ -97,7 +109,9 @@ export type BackupInfo = {
   status: { running?: BackupRun | null; history: BackupRun[] }
   runRequested: boolean
   checks?: { checkedAt: string; locations: Record<string, LocationCheck> } | null
+  officeReports?: Record<string, OfficeReport> | null // the office box's own cleanup results
 }
+export type OfficeReport = { ok: boolean; at: string; error?: string; kept?: number; removed?: number; repoSize?: number; snapshotCount?: number }
 export type AuditEntry = { time: string; actor: string; action: string; target: string; result: 'ok' | 'failed'; detail?: string }
 export type AuditQuery = { area: string; result: string; q: string; from: string; to: string }
 export type MonitorService = { name: string; ok: boolean; detail: string }
@@ -274,6 +288,7 @@ export const adminApi = {
   testRecipient: (token: string, id: string) => request<{ ok: true }>(token, `/monitoring/recipients/${id}/test`, { method: 'POST' }),
   listStaff: (token: string, search = '') => request<StaffMember[]>(token, `/staff${search ? `?search=${encodeURIComponent(search)}` : ''}`),
   createStaff: (token: string, input: NewStaff) => request<CreatedStaff>(token, '/staff', { method: 'POST', body: JSON.stringify(input) }),
+  setStaffRole: (token: string, id: string, role: StaffRole) => request<{ role: StaffRole }>(token, `/staff/${id}/role`, { method: 'PUT', body: JSON.stringify({ role }) }),
   unlockStaff: (token: string, id: string) => request<{ ok: true }>(token, `/staff/${id}/unlock`, { method: 'POST' }),
   setStaffRecoveryEmail: (token: string, id: string, email: string | null) =>
     request<{ ok: true }>(token, `/staff/${id}/recovery-email`, { method: 'PUT', body: JSON.stringify({ email }) }),

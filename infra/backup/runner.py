@@ -14,6 +14,9 @@ Each LOCATION receives only the types ticked for it (quick / nightly / weekly / 
 What is saved: the Postgres databases (Stalwart, Keycloak, archive index), the Stalwart data and config volumes,
 the admin-api volume (audit log, sender rules, quarantine) and these backup settings. Encrypted by
 restic with RESTIC_PASSWORD from infra/.env.
+Archive backup: a location with "Back up the archive here" switched on also gets the archive folders (the Archive
+page), once a day at its own time (schedule.archiveAt), as a separate backup tagged "archive" with its own limit
+(keep.archive). It never stops mail. "Back up now" includes it too.
 """
 import calendar
 import datetime as dt
@@ -24,6 +27,9 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -36,30 +42,33 @@ LOGS = BASE / "logs"
 CHECK = BASE / "location-check.json"           # folder check per location (shown on the admin page)
 KEPT = BASE / "kept.json"                       # which backups the limit keeps, and as what (History labels)
 CLEANUP = BASE / "cleanup.json"                 # when each location last applied its Saved backups limit
+ARCHIVE_PATHS = BASE / "archive-paths.json"     # the archive folders, written by admin-api (Admin > Archive)
 ARCHIVE_RUNNING = BASE / "archive-running.json" # written every 30 s by the mail archive (admin-api) while it works
 BACKUP_WAITING = BASE / "backup-waiting.json"   # "a backup is due": the archive pauses, then this backup runs
 
-DEFAULT_KEEP = {"interval": 6, "daily": 7, "weekly": 4, "monthly": 12, "yearly": 0}
+# 1 week: every periodic backup of the last 7 days (7 x 24 / 4 h = 42) + one daily backup for each of the last 7 days
+DEFAULT_KEEP = {"interval": 42, "daily": 7, "weekly": 0, "monthly": 0, "yearly": 0, "archive": 7, "manual": 3}
 DEFAULTS = {
     # weeklyDay 1-7 (Mon-Sun), monthlyDay first|last, yearlyDay jan1|dec31: which day's daily backup is
     # kept as the weekly / monthly / yearly one (Saved backups limit)
     "schedule": {"intervalHours": 4, "nightlyAt": "02:00", "nightlyPause": True,
                  "weeklyDay": 7, "weeklyAt": "03:00", "weeklyPause": True,
                  "monthlyDay": "last", "monthlyAt": "03:30", "monthlyPause": True,
-                 "yearlyDay": "dec31", "yearlyAt": "04:00", "yearlyPause": True},
+                 "yearlyDay": "dec31", "yearlyAt": "04:00", "yearlyPause": True,
+                 "archiveAt": "03:00"},   # the archive backup: once a day, never stops mail
     "locations": [{
         "id": "local", "name": "Default backup", "isDefault": True,
         "path": str(Path.home() / "backups" / "restic-repo"), "enabled": True,
-        "use": {"quick": True, "nightly": True, "weekly": True, "monthly": True, "yearly": True, "manual": True},
+        "use": {"quick": True, "nightly": True, "weekly": False, "monthly": False, "yearly": False, "manual": True, "archive": False},
         "keep": DEFAULT_KEEP,
     }],
     "notify": {"report": True, "alert": True},
     "composeProject": "infra",
 }
 NIGHTLY_WINDOW_HOURS = 4   # a missed nightly backup is only made up within 4 h (never in office hours)
-TYPE_OF = {"scheduled": "quick", "nightly": "nightly", "weekly": "weekly", "monthly": "monthly", "yearly": "yearly", "manual": "manual"}
+TYPE_OF = {"scheduled": "quick", "nightly": "nightly", "weekly": "weekly", "monthly": "monthly", "yearly": "yearly", "manual": "manual", "archive": "archive"}
 LONG_TERM = ("weekly", "monthly", "yearly")
-ORDER = ["yearly", "monthly", "weekly", "nightly", "scheduled", "manual"]   # which plan leads when two are due
+ORDER = ["yearly", "monthly", "weekly", "nightly", "scheduled", "archive", "manual"]   # which plan leads when two are due
 
 
 def load_json(path, default):
@@ -103,9 +112,14 @@ def settings():
         use = l.setdefault("use", {})
         for t in LONG_TERM:                 # locations saved before weekly/monthly/yearly runs existed
             use.setdefault(t, bool(use.get("nightly")))
-        if l.get("isDefault"):
+        use.setdefault("archive", False)
+        l.setdefault("type", "folder")
+        l.setdefault("cleanupAt", "23:30")
+        l.setdefault("keep", {}).setdefault("archive", 7)
+        l["keep"].setdefault("manual", 3)
+        if l.get("isDefault"):              # the Default backup: always on, always Periodic + Daily (the 1-week minimum)
             l["enabled"] = True
-            l["use"] = {**use, "quick": True, "nightly": True, "weekly": True, "monthly": True, "yearly": True}
+            l["use"] = {**use, "quick": True, "nightly": True}
     if not raw:
         save_json(SETTINGS, s)   # first run (or converted): write it so the admin page shows it
     return s
@@ -135,17 +149,27 @@ class Log:
             f.write(line + "\n")
 
 
+SECRETS = []   # never written to the log (the office box login is part of its restic address)
+
+
+def mask(text):
+    for x in SECRETS:
+        if x:
+            text = text.replace(x, "***")
+    return text
+
+
 def run(cmd, log, env=None, stdout=None, check=True):
-    log("$ " + " ".join(cmd))
+    log(mask("$ " + " ".join(cmd)))
     r = subprocess.run(cmd, cwd=INFRA, env=env, stdout=stdout or subprocess.PIPE, stderr=subprocess.PIPE)
     out = r.stdout.decode(errors="replace") if stdout is None and r.stdout else ""
     err = r.stderr.decode(errors="replace") if r.stderr else ""
     if out.strip():
-        log(out.strip()[-1500:])
+        log(mask(out.strip()[-1500:]))
     if err.strip():
-        log(err.strip()[-1500:])
+        log(mask(err.strip()[-1500:]))
     if check and r.returncode != 0:
-        raise RuntimeError((err.strip().splitlines() or [f"exit code {r.returncode}"])[-1][:300])
+        raise RuntimeError(mask((err.strip().splitlines() or [f"exit code {r.returncode}"])[-1][:300]))
     return out
 
 
@@ -207,6 +231,12 @@ def due(s, status, now, consume=True):
     slot = periodic_slot(sch, now)
     if not done("scheduled", slot):
         plans.append(("scheduled", slot, False))
+    # Archive backup: once a day at its own time, only if a location backs up the archive
+    if any(l.get("enabled") and l.get("use", {}).get("archive") for l in s["locations"]):
+        h, m = map(int, sch["archiveAt"].split(":"))
+        at = now.replace(hour=h, minute=m, second=0, microsecond=0)
+        if at <= now < at + window and not done("archive", at):
+            plans.append(("archive", at, False))
     if not plans:
         return None
 
@@ -248,8 +278,9 @@ def prepare(s, kind, staging, log):
 
 
 def choose_kept(snaps, keep, sched, nightly_only, today=None):
-    """The Saved backups limit. Returns {snapshot id: [roles]}, roles = latest | daily | weekly | monthly | yearly.
-      - Periodic (latest N): the newest N backups of any type
+    """The Saved backups limit. Returns {snapshot id: [roles]}, roles = latest | manual | daily | weekly | monthly | yearly.
+      - Periodic (latest N): the newest N backups, not counting manual ones
+      - Manual: the newest N "Back up now" / full backups (their own row)
       - Daily: the daily backup of each of the last N days
       - Weekly / Monthly / Yearly: the weekly / monthly / yearly backup of each of the last N periods.
         Missing (failed, server off)? The daily backup of the chosen day instead, else the last one before
@@ -265,8 +296,12 @@ def choose_kept(snaps, keep, sched, nightly_only, today=None):
         if role not in roles[x["id"]]:
             roles[x["id"]].append(role)
 
-    for x in snaps[:max(1, keep.get("interval", 0))]:
+    if snaps:
+        add(snaps[0], "latest")                     # the newest backup is always kept
+    for x in [x for x in snaps if "manual" not in tags(x)][:keep.get("interval", 0)]:
         add(x, "latest")
+    for x in [x for x in snaps if "manual" in tags(x)][:keep.get("manual", 3)]:
+        add(x, "manual")
     pool = [x for x in snaps if "nightly" in tags(x)] if nightly_only else snaps
     day = lambda x: dt.date.fromisoformat(x["time"][:10])   # restic writes local time: [:10] = the local day
 
@@ -333,7 +368,11 @@ def choose_kept(snaps, keep, sched, nightly_only, today=None):
 def apply_limit(repo, loc, sched, env, log):
     """Delete the backups the Saved backups limit doesn't keep, free the space, remember what is kept as what."""
     snaps = json.loads(run(["restic", "-r", repo, "snapshots", "--json"], log, env=env) or "[]")
-    roles = choose_kept(snaps, loc["keep"], sched, nightly_only=bool(loc.get("use", {}).get("nightly")))
+    is_archive = lambda x: "archive" in (x.get("tags") or [])
+    roles = choose_kept([x for x in snaps if not is_archive(x)], loc["keep"], sched, nightly_only=bool(loc.get("use", {}).get("nightly")))
+    # Archive backups: the newest N (its own row; at least 1: it may be the only other copy of old mail)
+    for x in sorted([x for x in snaps if is_archive(x)], key=lambda x: x["time"], reverse=True)[:max(1, loc["keep"].get("archive", 7))]:
+        roles[x["id"]] = ["archive"]
     drop = [x["id"] for x in snaps if x["id"] not in roles]
     log(f"saved backups limit: keep {len(roles)}, delete {len(drop)}")
     for i in range(0, len(drop), 100):   # in batches (command-line length)
@@ -346,23 +385,113 @@ def apply_limit(repo, loc, sched, env, log):
     save_json(KEPT, kept)
 
 
+def is_office(loc):
+    return loc.get("type") == "office"
+
+
+def office_login():
+    """OFFICEBOX_USER / OFFICEBOX_PASSWORD from infra/.env (the office box's restic REST server login)."""
+    e = env_file()
+    user, pw = e.get("OFFICEBOX_USER", ""), e.get("OFFICEBOX_PASSWORD", "")
+    if not user or not pw:
+        raise RuntimeError("OFFICEBOX_USER / OFFICEBOX_PASSWORD are missing in infra/.env")
+    SECRETS.append(pw)
+    return user, pw
+
+
+def repo_of(loc):
+    """restic address of a location: a folder, or rest:http://user:pass@host:port/name for the office box."""
+    if not is_office(loc):
+        return os.path.expanduser(loc["path"])
+    user, pw = office_login()
+    u = urllib.parse.urlsplit(loc["path"])
+    netloc = f"{urllib.parse.quote(user, safe='')}:{urllib.parse.quote(pw, safe='')}@{u.netloc}"
+    SECRETS.append(urllib.parse.quote(pw, safe=""))
+    return "rest:" + urllib.parse.urlunsplit((u.scheme, netloc, u.path, "", ""))
+
+
+def check_office(loc):
+    """Can the office box be reached, and does it accept our login? (no restic needed)"""
+    user, pw = office_login()
+    req = urllib.request.Request(loc["path"].rstrip("/") + "/config", method="HEAD")
+    req.add_header("Authorization", "Basic " + __import__("base64").b64encode(f"{user}:{pw}".encode()).decode())
+    try:
+        urllib.request.urlopen(req, timeout=8)
+        return {"ok": True}
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return {"ok": True}   # reachable; the backup set is created at the first backup
+        if e.code in (401, 403):
+            return {"ok": False, "error": "The office box refused the login (check OFFICEBOX_USER / OFFICEBOX_PASSWORD)"}
+        return {"ok": False, "error": f"The office box answered with error {e.code}"}
+    except Exception as e:
+        return {"ok": False, "error": f"Office box not reachable ({getattr(e, 'reason', e)}): VPN down or office PC off?"}
+
+
+def archive_folders():
+    """The archive locations as host folders. admin-api runs in Docker: its /archive-locations is infra/archive-locations
+    here; every other allowed path (/mnt/...) is mounted at the same path."""
+    data = load_json(ARCHIVE_PATHS, {})
+    out = []
+    for p in data.get("paths", []):
+        root = data.get("root", "/archive-locations")
+        out.append(str(INFRA / "archive-locations" / p[len(root) + 1:]) if p == root or p.startswith(root + "/") else p)
+    return out
+
+
+def loc_name(res):
+    return res.get("name", "location")
+
+
+def backup_archive(repo, res, env, log):
+    """The archive folders as their own backup (tag "archive"). A folder that can't be reached (disk not connected,
+    VPN down) is skipped: the mail backup still counts, the run gets a warning and an alert."""
+    folders = archive_folders()
+    usable = [f for f in folders if Path(f).is_dir() and any(Path(f).iterdir())]
+    missing = [f for f in folders if not Path(f).is_dir()]
+    if not folders:
+        res["archiveWarning"] = "Archive not included: no archive folders known yet (open Admin > Archive once)"
+        return
+    try:
+        if usable:
+            out = run(["restic", "-r", repo, "backup", *usable, "--tag", "archive", "--json", "--quiet"], log, env=env)
+            summary = next((json.loads(l) for l in out.splitlines() if '"summary"' in l), {})
+            res["archive"] = {"snapshot": summary.get("snapshot_id", "")[:8], "bytesAdded": summary.get("data_added", 0), "folders": usable}
+        if missing:
+            res["archiveWarning"] = "Archive folder not reachable, not included: " + ", ".join(missing)
+    except Exception as e:
+        res["archiveWarning"] = f"Archive not included: {str(e)[:250]}"
+        log(f"!!! archive backup: {e}")
+    if res.get("archiveWarning"):
+        log(f"!!! {loc_name(res)}: {res['archiveWarning']}")
+
+
 def to_location(loc, reasons, kind, staging, env, log, sched):
     """One backup set: create it if new, add this backup, apply its Saved backups limit."""
-    repo = os.path.expanduser(loc["path"])
     res = {"locationId": loc["id"], "name": loc["name"], "path": loc["path"], "ok": False}
     try:
-        if not Path(repo).parent.exists():
-            raise RuntimeError(f"Folder {Path(repo).parent} does not exist (disk not mounted?)")
-        Path(repo).mkdir(exist_ok=True)
+        repo = repo_of(loc)
+        if is_office(loc):
+            c = check_office(loc)
+            if not c["ok"]:
+                raise RuntimeError(c["error"])
+        else:
+            if not Path(repo).parent.exists():
+                raise RuntimeError(f"Folder {Path(repo).parent} does not exist (disk not mounted?)")
+            Path(repo).mkdir(exist_ok=True)
         try:
             run(["restic", "-r", repo, "cat", "config"], log, env=env)
         except RuntimeError:
             log(f"no backup set at {repo} yet: creating it")
             run(["restic", "-r", repo, "init"], log, env=env)
-        tags = [x for r in reasons for x in ("--tag", r)]
-        out = run(["restic", "-r", repo, "backup", str(staging), *tags, "--tag", kind, "--json", "--quiet"], log, env=env)
-        summary = next((json.loads(l) for l in out.splitlines() if '"summary"' in l), {})
-        res.update(snapshot=summary.get("snapshot_id", "")[:8], bytesAdded=summary.get("data_added", 0))
+        mail = [r for r in reasons if r != "archive"]
+        if mail:
+            tags = [x for r in mail for x in ("--tag", r)]
+            out = run(["restic", "-r", repo, "backup", str(staging), *tags, "--tag", kind, "--json", "--quiet"], log, env=env)
+            summary = next((json.loads(l) for l in out.splitlines() if '"summary"' in l), {})
+            res.update(snapshot=summary.get("snapshot_id", "")[:8], bytesAdded=summary.get("data_added", 0))
+        if ("archive" in reasons or "manual" in reasons) and loc["use"].get("archive"):   # its own time, and with "Back up now"
+            backup_archive(repo, res, env, log)
         # Apply the Saved backups limit: after nightly/full backups, or, for a location that
         # never receives nightly backups, at most once a day (so it doesn't grow forever).
         try:
@@ -372,8 +501,11 @@ def to_location(loc, reasons, kind, staging, env, log, sched):
         last = cleaned.get(loc["id"])
         daily_due = not loc["use"].get("nightly") and (
             not last or dt.datetime.now() - dt.datetime.fromisoformat(last) > dt.timedelta(hours=20))
-        if any(r in ("nightly", *LONG_TERM) for r in reasons) or kind == "full" or daily_due:
-            apply_limit(repo, loc, sched, env, log)
+        if any(r in ("nightly", "archive", *LONG_TERM) for r in reasons) or kind == "full" or daily_due:
+            if is_office(loc):
+                log(f"{loc['name']}: add-only, the office box applies the limit itself at {loc.get('cleanupAt', '23:30')}")
+            else:
+                apply_limit(repo, loc, sched, env, log)
             cleaned[loc["id"]] = dt.datetime.now().isoformat(timespec="seconds")
             CLEANUP.write_text(json.dumps(cleaned, indent=2))
             try:
@@ -393,6 +525,12 @@ def check_locations(s):
     created in) must exist and be writable. Runs on every start and right after settings are saved."""
     out = {}
     for loc in s["locations"]:
+        if is_office(loc):
+            try:
+                out[loc["id"]] = {"path": loc["path"], **check_office(loc)}
+            except Exception as e:
+                out[loc["id"]] = {"path": loc["path"], "ok": False, "error": str(e)[:200]}
+            continue
         repo = Path(os.path.expanduser(loc["path"]))
         r = {"path": loc["path"], "ok": False}
         try:
@@ -464,7 +602,8 @@ def main():
         env = {**os.environ, "RESTIC_PASSWORD": env_file().get("RESTIC_PASSWORD", "")}
         if not env["RESTIC_PASSWORD"]:
             raise RuntimeError("RESTIC_PASSWORD is missing in infra/.env")
-        prepare(s, kind, staging, log)
+        if any(c != "archive" for c in covers):   # an archive-only run needs no database dumps / volume copies
+            prepare(s, kind, staging, log)
         # each location's backup is tagged with the plans it receives (a daily-only location gets only "nightly")
         entry["results"] = [to_location(l, [c for c in covers if l["use"].get(TYPE_OF[c])], kind, staging, env, log, s["schedule"])
                             for l in targets]

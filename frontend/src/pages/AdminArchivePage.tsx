@@ -162,37 +162,45 @@ function StatusCard({ data, isSuper, busy, onRun, onStop }: { data: ArchiveInfo;
   const locName = data.locations.find((l) => l.id === s.location)?.name ?? s.location
   return (
     <section className={card}>
-      <div className="mb-3 flex flex-wrap items-center gap-3">
-        <h2 className="font-semibold">Status</h2>
-        <span className="text-sm text-gray-500">
+      <div className="mb-3">
+        <div className="flex items-center gap-3">
+          <h2 className="font-semibold">Status</h2>
+          {isSuper && (
+            <div className="ml-auto flex gap-2">
+              {data.running ? (
+                <button className={outline} disabled={busy || data.stopping} onClick={onStop}>
+                  {data.stopping ? <Loader2 size={16} className="animate-spin" /> : <Square size={16} />} {data.stopping ? 'Stopping…' : 'Stop'}
+                </button>
+              ) : (
+                <button className={outline} disabled={busy || !!data.dbError} onClick={onRun}>
+                  <Play size={16} /> Run now
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+        <p className="mt-1 text-sm text-gray-500">
           {s.active ? `Every night at ${s.runAt} until 04:30` : 'Automatic archive: Not active'} · mail older than {data.testDays ? `${data.testDays} day(s)` : years(s.ageYears)} · location "{locName}"
-        </span>
-        {isSuper && (
-          <div className="ml-auto flex gap-2">
-            {data.running ? (
-              <button className={outline} disabled={busy || data.stopping} onClick={onStop}>
-                {data.stopping ? <Loader2 size={16} className="animate-spin" /> : <Square size={16} />} {data.stopping ? 'Stopping…' : 'Stop'}
-              </button>
-            ) : (
-              <button className={outline} disabled={busy || !!data.dbError} onClick={onRun}>
-                <Play size={16} /> Run now
-              </button>
-            )}
-          </div>
-        )}
+        </p>
       </div>
       {!run ? (
         <p className="text-gray-500">No archive run yet.</p>
       ) : (
         <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${STATUS[run.status].style}`}>{STATUS[run.status].text}</span>
-            {(run.status === 'running' || run.status === 'waiting') && <Loader2 size={16} className="animate-spin text-brand-700" />}
-            <span className="text-sm text-gray-600">
-              {data.current ? 'Started' : 'Last run'} {dateTime(run.startedAt)} · {run.archived.toLocaleString()} archived ({bytes(run.bytes)})
+          {/* Full width: what and when on the left, the result badge on the right */}
+          <div className="rounded-xl bg-gray-50 px-3 py-2.5 text-sm ring-1 ring-gray-100">
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-medium text-gray-900">{data.current ? 'Running now' : 'Last run'}</span>
+              <span className="flex items-center gap-2">
+                {(run.status === 'running' || run.status === 'waiting') && <Loader2 size={16} className="animate-spin text-brand-700" />}
+                <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${STATUS[run.status].style}`}>{STATUS[run.status].text}</span>
+              </span>
+            </div>
+            <div className="mt-0.5 text-gray-600">
+              {data.current ? 'Started' : ''} {dateTime(run.startedAt)} · {run.archived.toLocaleString()} archived ({bytes(run.bytes)})
               {run.failed > 0 && ` · ${run.failed} failed`}
               {run.deleted > 0 && ` · ${run.deleted} removed by the keep rule`}
-            </span>
+            </div>
           </div>
           {run.note && <p className="text-sm text-gray-600">{run.note}</p>}
           {run.lastError && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{run.lastError}</p>}
@@ -203,13 +211,15 @@ function StatusCard({ data, isSuper, busy, onRun, onStop }: { data: ArchiveInfo;
           <summary className="cursor-pointer text-brand-800">Earlier runs</summary>
           <ul className="mt-2 divide-y divide-gray-100">
             {data.history.slice(data.current ? 0 : 1).map((r) => (
-              <li key={r.id} className="flex flex-wrap gap-x-3 py-1.5 text-gray-600">
-                <span className="w-40">{dateTime(r.startedAt)}</span>
-                <span className={`rounded-full px-2 text-xs leading-5 ${STATUS[r.status].style}`}>{STATUS[r.status].text}</span>
-                <span>
+              <li key={r.id} className="py-1.5 text-gray-600">
+                <div className="flex items-center justify-between gap-3">
+                  <span>{dateTime(r.startedAt)}</span>
+                  <span className={`rounded-full px-2 text-xs leading-5 ${STATUS[r.status].style}`}>{STATUS[r.status].text}</span>
+                </div>
+                <div className="text-xs text-gray-500">
                   {r.archived.toLocaleString()} archived{r.failed ? `, ${r.failed} failed` : ''}
                   {r.by !== 'schedule' ? ` · by ${r.by}` : ''}
-                </span>
+                </div>
               </li>
             ))}
           </ul>
@@ -629,42 +639,47 @@ function LocationsCard({
       </div>
       <ul className="divide-y divide-gray-100 rounded-xl ring-1 ring-gray-100">
         {data.locations.map((l) => (
-          <li key={l.id} className="flex flex-wrap items-center gap-3 px-3 py-3">
-            <FolderOpen size={18} className="text-gray-400" />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2 font-medium">
-                {l.name}
-                {l.id === data.settings.location && <span className="rounded-full bg-brand-50 px-2 text-xs font-medium leading-5 text-brand-800">In use</span>}
+          <li key={l.id} className="flex flex-col gap-2 px-3 py-3 sm:flex-row sm:items-center sm:gap-3">
+            {/* Phone: name, path and status stacked, the buttons on their own line; wider screens: one line */}
+            <div className="flex min-w-0 flex-1 items-start gap-3">
+              <FolderOpen size={18} className="mt-0.5 shrink-0 text-gray-400" />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2 font-medium">
+                  {l.name}
+                  {l.id === data.settings.location && <span className="whitespace-nowrap rounded-full bg-brand-50 px-2 text-xs font-medium leading-5 text-brand-800">In use</span>}
+                </div>
+                <div className="break-all text-xs text-gray-500 sm:truncate">{l.path}</div>
+                {l.status === 'ok' ? (
+                  <span className="mt-0.5 inline-flex items-center gap-1 text-sm text-green-700">
+                    <CheckCircle2 size={15} /> OK{l.freeBytes !== null && ` · ${bytes(l.freeBytes)} free`}
+                  </span>
+                ) : (
+                  <span className="mt-0.5 inline-flex items-center gap-1 text-sm text-red-700" title={l.detail}>
+                    <XCircle size={15} /> {l.status === 'missing' ? 'Not reachable' : 'Read-only'}
+                  </span>
+                )}
               </div>
-              <div className="truncate text-xs text-gray-500">{l.path}</div>
             </div>
-            {l.status === 'ok' ? (
-              <span className="inline-flex items-center gap-1 text-sm text-green-700">
-                <CheckCircle2 size={16} /> OK{l.freeBytes !== null && ` · ${bytes(l.freeBytes)} free`}
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 text-sm text-red-700" title={l.detail}>
-                <XCircle size={16} /> {l.status === 'missing' ? 'Not reachable' : 'Read-only'}
-              </span>
-            )}
-            <button
-              className={outline}
-              disabled={busy || activeJob || l.status === 'missing' || data.locations.length < 2}
-              onClick={() => {
-                setCopyFrom(l)
-                setTarget('')
-              }}
-            >
-              <Copy size={16} /> Copy to…
-            </button>
-            <button className="rounded-full p-2 text-gray-600 hover:bg-gray-100 disabled:opacity-40" title="Edit" disabled={busy || activeJob} onClick={() => setForm({ id: l.id, name: l.name, path: l.path })}>
-              <Pencil size={17} />
-            </button>
-            {l.id !== data.settings.location && (
-              <button className="rounded-full p-2 text-red-700 hover:bg-red-50 disabled:opacity-40" title="Remove" disabled={busy || activeJob} onClick={() => onRemove(l)}>
-                <Trash2 size={18} />
+            <div className="flex shrink-0 items-center justify-end gap-1">
+              <button
+                className={outline}
+                disabled={busy || activeJob || l.status === 'missing' || data.locations.length < 2}
+                onClick={() => {
+                  setCopyFrom(l)
+                  setTarget('')
+                }}
+              >
+                <Copy size={16} /> Copy to…
               </button>
-            )}
+              <button className="rounded-full p-2 text-gray-600 hover:bg-gray-100 disabled:opacity-40" title="Edit" disabled={busy || activeJob} onClick={() => setForm({ id: l.id, name: l.name, path: l.path })}>
+                <Pencil size={17} />
+              </button>
+              {l.id !== data.settings.location && (
+                <button className="rounded-full p-2 text-red-700 hover:bg-red-50 disabled:opacity-40" title="Remove" disabled={busy || activeJob} onClick={() => onRemove(l)}>
+                  <Trash2 size={18} />
+                </button>
+              )}
+            </div>
           </li>
         ))}
       </ul>
@@ -809,14 +824,17 @@ function CopyHistoryCard({ data, busy, onAnswer, onCancel }: { data: ArchiveInfo
         <ul className="divide-y divide-gray-100 rounded-xl text-sm ring-1 ring-gray-100">
           {data.copyHistory.map((j) => (
             <li key={j.id}>
-              <button className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-left hover:bg-gray-50" onClick={() => setOpenId(openId === j.id ? null : j.id)}>
-                <span className="w-36 shrink-0 text-gray-600">{dateTime(j.endedAt ?? j.startedAt)}</span>
-                <span className="font-medium">
-                  {j.from} → {j.to}
-                </span>
-                <span className={`rounded-full px-2 text-xs leading-5 ${(COPY_PHASE[j.phase] ?? COPY_PHASE.done).style}`}>{(COPY_PHASE[j.phase] ?? COPY_PHASE.done).text}</span>
-                <span className="text-gray-600">{copySummary(j)}</span>
-                <span className="ml-auto text-xs text-gray-400">{j.by}</span>
+              <button className="w-full px-3 py-2.5 text-left hover:bg-gray-50" onClick={() => setOpenId(openId === j.id ? null : j.id)}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium">
+                    {j.from} → {j.to}
+                  </span>
+                  <span className={`rounded-full px-2 text-xs leading-5 ${(COPY_PHASE[j.phase] ?? COPY_PHASE.done).style}`}>{(COPY_PHASE[j.phase] ?? COPY_PHASE.done).text}</span>
+                </div>
+                <div className="mt-0.5 text-gray-600">{copySummary(j)}</div>
+                <div className="mt-0.5 text-xs text-gray-400">
+                  {dateTime(j.endedAt ?? j.startedAt)} · {j.by}
+                </div>
               </button>
               {openId === j.id && (
                 <div className="space-y-1 bg-gray-50 px-3 py-2 text-xs text-gray-600">
