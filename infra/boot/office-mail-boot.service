@@ -1,0 +1,13 @@
+[Unit]
+Description=Office mail: start order after a reboot (Postgres first, then Stalwart / Keycloak)
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh __INFRA__/boot/after-boot.sh
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=multi-user.target

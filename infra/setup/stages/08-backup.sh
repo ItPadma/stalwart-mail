@@ -1,4 +1,4 @@
-# Stage 8 "backup" (sudo): installs the backup timers, waits for the default settings, makes the first backup.
+# Stage 8 "backup" (sudo): installs the backup timers and the after-reboot start order, waits for the default settings, makes the first backup.
 #   sudo infra/setup/setup.sh backup
 need_root
 load_env
@@ -12,6 +12,12 @@ done
 systemctl daemon-reload
 systemctl enable --now office-mail-backup.timer office-mail-backup-check.path >/dev/null 2>&1
 systemctl is-active --quiet office-mail-backup.timer && ok "office-mail-backup.timer active (every 5 minutes)" || fix "backup timer not active"
+
+step "Start order after a reboot"
+sed -e "s|__INFRA__|$INFRA|" "$INFRA/boot/office-mail-boot.service" > /etc/systemd/system/office-mail-boot.service
+systemctl daemon-reload
+systemctl enable office-mail-boot.service >/dev/null 2>&1
+systemctl is-enabled --quiet office-mail-boot.service && ok "office-mail-boot.service enabled (Postgres first after a reboot)" || fix "office-mail-boot.service not enabled"
 
 step "First backup"
 sudo -u "$USER_NAME" python3 "$INFRA/backup/runner.py" --check || true
