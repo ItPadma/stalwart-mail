@@ -46,24 +46,6 @@ ARCHIVE_PATHS = BASE / "archive-paths.json"     # the archive folders, written b
 ARCHIVE_RUNNING = BASE / "archive-running.json" # written every 30 s by the mail archive (admin-api) while it works
 BACKUP_WAITING = BASE / "backup-waiting.json"   # "a backup is due": the archive pauses, then this backup runs
 
-
-def _env(name, default=None):
-    """One value from infra/.env (live server: folders on the data disk). Missing file or name -> default."""
-    try:
-        for line in (INFRA / ".env").read_text().splitlines():
-            line = line.strip()
-            if line.startswith(name + "="):
-                return line.split("=", 1)[1].strip().strip('"').strip("'") or default
-    except OSError:
-        pass
-    return default
-
-
-# Laptop: ~/backups/... and infra/archive-locations. Live server: BACKUP_DIR, BACKUP_STAGING_DIR, ARCHIVE_DIR in .env.
-DEFAULT_REPO = str(Path(_env("BACKUP_DIR")) / "restic-repo") if _env("BACKUP_DIR") else str(Path.home() / "backups" / "restic-repo")
-STAGING_DIR = Path(_env("BACKUP_STAGING_DIR") or Path.home() / "backups" / "staging")
-ARCHIVE_HOST_DIR = Path(_env("ARCHIVE_DIR") or INFRA / "archive-locations")
-
 # 1 week: every periodic backup of the last 7 days (7 x 24 / 4 h = 42) + one daily backup for each of the last 7 days
 DEFAULT_KEEP = {"interval": 42, "daily": 7, "weekly": 0, "monthly": 0, "yearly": 0, "archive": 7, "manual": 3}
 DEFAULTS = {
@@ -76,7 +58,7 @@ DEFAULTS = {
                  "archiveAt": "03:00"},   # the archive backup: once a day, never stops mail
     "locations": [{
         "id": "local", "name": "Default backup", "isDefault": True,
-        "path": DEFAULT_REPO, "enabled": True,
+        "path": str(Path.home() / "backups" / "restic-repo"), "enabled": True,
         "use": {"quick": True, "nightly": True, "weekly": False, "monthly": False, "yearly": False, "manual": True, "archive": False},
         "keep": DEFAULT_KEEP,
     }],
@@ -296,14 +278,17 @@ def prepare(s, kind, staging, log):
 
 
 def choose_kept(snaps, keep, sched, nightly_only, today=None):
-    """The Saved backups limit. Returns {snapshot id: [roles]}, roles = latest | manual | daily | weekly | monthly | yearly.
-      - Periodic (latest N): the newest N backups, not counting manual ones
+    """The Saved backups limit. Returns {snapshot id: [roles]}, roles = latest | periodic | manual | daily | weekly | monthly | yearly.
+      - Latest: only the newest backup by time (several if they have exactly the same time), manual or not; always kept
+      - Periodic: the newest N periodic backups (tag "scheduled"; a periodic that ran together with a
+        daily / weekly / monthly backup is one backup and counts here too)
       - Manual: the newest N "Back up now" / full backups (their own row)
       - Daily: the daily backup of each of the last N days
       - Weekly / Monthly / Yearly: the weekly / monthly / yearly backup of each of the last N periods.
         Missing (failed, server off)? The daily backup of the chosen day instead, else the last one before
         it in the same period, else the first one after it. A period whose day hasn't come yet is skipped.
-      A location that gets no daily backups uses all its backups. The newest backup is always kept."""
+      A location that gets no daily backups uses all its backups.
+      A backup is deleted only when NO role keeps it (every limit has to let it go)."""
     today = today or dt.date.today()
     snaps = sorted(snaps, key=lambda x: x["time"], reverse=True)
     roles = {}
@@ -315,9 +300,10 @@ def choose_kept(snaps, keep, sched, nightly_only, today=None):
             roles[x["id"]].append(role)
 
     if snaps:
-        add(snaps[0], "latest")                     # the newest backup is always kept
-    for x in [x for x in snaps if "manual" not in tags(x)][:keep.get("interval", 0)]:
-        add(x, "latest")
+        for x in [x for x in snaps if x["time"][:16] == snaps[0]["time"][:16]]:
+            add(x, "latest")                        # the newest backup (same minute = same time) is always kept
+    for x in [x for x in snaps if "scheduled" in tags(x)][:keep.get("interval", 0)]:
+        add(x, "periodic")
     for x in [x for x in snaps if "manual" in tags(x)][:keep.get("manual", 3)]:
         add(x, "manual")
     pool = [x for x in snaps if "nightly" in tags(x)] if nightly_only else snaps
@@ -447,13 +433,13 @@ def check_office(loc):
 
 
 def archive_folders():
-    """The archive locations as host folders. admin-api runs in Docker: its /archive-locations is ARCHIVE_DIR (live) or infra/archive-locations
-    (laptop) here; every other allowed path (/mnt/...) is mounted at the same path."""
+    """The archive locations as host folders. admin-api runs in Docker: its /archive-locations is infra/archive-locations
+    here; every other allowed path (/mnt/...) is mounted at the same path."""
     data = load_json(ARCHIVE_PATHS, {})
     out = []
     for p in data.get("paths", []):
         root = data.get("root", "/archive-locations")
-        out.append(str(ARCHIVE_HOST_DIR / p[len(root) + 1:]) if p == root or p.startswith(root + "/") else p)
+        out.append(str(INFRA / "archive-locations" / p[len(root) + 1:]) if p == root or p.startswith(root + "/") else p)
     return out
 
 
@@ -510,7 +496,7 @@ def to_location(loc, reasons, kind, staging, env, log, sched):
             res.update(snapshot=summary.get("snapshot_id", "")[:8], bytesAdded=summary.get("data_added", 0))
         if ("archive" in reasons or "manual" in reasons) and loc["use"].get("archive"):   # its own time, and with "Back up now"
             backup_archive(repo, res, env, log)
-        # Apply the Saved backups limit: after nightly/full backups, or, for a location that
+        # Apply the Saved backups limit: after nightly / manual ("Back up now") / full backups, or, for a location that
         # never receives nightly backups, at most once a day (so it doesn't grow forever).
         try:
             cleaned = json.loads(CLEANUP.read_text()) if CLEANUP.exists() else {}
@@ -519,7 +505,7 @@ def to_location(loc, reasons, kind, staging, env, log, sched):
         last = cleaned.get(loc["id"])
         daily_due = not loc["use"].get("nightly") and (
             not last or dt.datetime.now() - dt.datetime.fromisoformat(last) > dt.timedelta(hours=20))
-        if any(r in ("nightly", "archive", *LONG_TERM) for r in reasons) or kind == "full" or daily_due:
+        if any(r in ("nightly", "archive", "manual", *LONG_TERM) for r in reasons) or kind == "full" or daily_due:
             if is_office(loc):
                 log(f"{loc['name']}: add-only, the office box applies the limit itself at {loc.get('cleanupAt', '23:30')}")
             else:
@@ -613,7 +599,7 @@ def main():
     status["running"] = entry
     save_json(STATUS, status)
     log(f"=== backup start: {' + '.join(covers)} / {kind} -> {', '.join(l['name'] for l in targets) or 'no location'}")
-    staging = STAGING_DIR
+    staging = Path.home() / "backups" / "staging"
     try:
         if not targets:
             raise RuntimeError(f"No location is switched on for {t} backups")

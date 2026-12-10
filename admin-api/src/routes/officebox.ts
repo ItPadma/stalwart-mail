@@ -62,7 +62,12 @@ officebox.post('/report', async (req, res) => {
   if (r.ok && r.kept) {
     // History labels ("Kept as Daily" / "Removed") for this location, like the runner writes for folders
     const kept = await readJson<Record<string, unknown>>('kept.json', {})
-    kept[r.locationId] = { at: at.slice(0, 19), snapshots: r.kept }
+    // In office time without a zone, like the runner writes the backup times (UTC here made fresh
+    // backups look "not decided yet" for 7 hours after a cleanup)
+    const local = new Intl.DateTimeFormat('sv-SE', { timeZone: cfg.timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+      .format(new Date(at))
+      .replace(' ', 'T')
+    kept[r.locationId] = { at: local, snapshots: r.kept }
     await writeJson('kept.json', kept)
   }
   await audit(SYSTEM, 'backup.officebox.cleanup', loc.name, r.ok ? 'ok' : 'failed', r.ok ? `kept ${Object.keys(r.kept ?? {}).length}, removed ${r.removed ?? 0}` : (r.error ?? 'failed'))

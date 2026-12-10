@@ -51,7 +51,8 @@ const Keep = z.object({
   monthly: z.number().int().min(0).max(240),
   yearly: z.number().int().min(0).max(50),
   archive: z.number().int().min(0).max(365).default(7), // archive backups (newest N), when "Back up the archive here" is on
-  manual: z.number().int().min(0).max(100).default(3), // "Back up now" / full backups (newest N), their own row
+  // "Back up now" / full backups (newest N), their own row; 9999 = no limit (keep them all)
+  manual: z.union([z.number().int().min(0).max(100), z.literal(9999)]).default(3),
 })
 export const OFFICE_URL = /^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?\/[A-Za-z0-9._-]+$/
 const Location = z.object({
@@ -195,7 +196,7 @@ const MONTH_DAY = { first: 'first day of the month', last: 'last day of the mont
 const YEAR_DAY = { jan1: '1 January', dec31: '31 December' } as const
 const uses = (l: BackupSettings['locations'][number]) => (Object.keys(USE_LABEL) as (keyof typeof USE_LABEL)[]).filter((k) => l.use[k]).map((k) => USE_LABEL[k]).join(', ')
 const keeps = (k: BackupSettings['locations'][number]['keep']) =>
-  `periodic ${k.interval}, manual ${k.manual ?? 3}, daily ${k.daily}, weekly ${k.weekly}, monthly ${k.monthly}, yearly ${k.yearly}, archive ${k.archive ?? 7}`
+  `periodic ${k.interval}, manual ${k.manual === 9999 ? 'no limit' : (k.manual ?? 3)}, daily ${k.daily}, weekly ${k.weekly}, monthly ${k.monthly}, yearly ${k.yearly}, archive ${k.archive ?? 7}`
 
 export function describeChanges(a: BackupSettings | null, b: BackupSettings): [action: string, target: string, detail: string][] {
   const out: [string, string, string][] = []

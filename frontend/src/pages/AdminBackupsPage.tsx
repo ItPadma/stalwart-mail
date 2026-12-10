@@ -35,12 +35,15 @@ const KEEP_MIN: BackupKeep = { interval: 1, daily: 1, weekly: 0, monthly: 0, yea
 const keepMin = (isDefault: boolean | undefined, key: keyof BackupKeep) => (isDefault ? KEEP_MIN[key] : 0)
 // Used when a row is switched on for the first time
 const DEFAULT_KEEP: BackupKeep = { interval: 6, daily: 7, weekly: 4, monthly: 12, yearly: 1, archive: 7, manual: 3 }
+// Manual backups with the limit unchecked: keep them all (saved as 9999, so every runner version keeps them all)
+const NO_LIMIT = 9999
+const showNum = (v: number) => (v === NO_LIMIT ? 'no limit' : String(v))
 // Which "Receives these backups" choices make a Saved backups limit row appear
 const ROW_FOR: Record<keyof BackupKeep, UseKey[]> = { interval: ['quick'], manual: ['manual'], daily: ['nightly'], weekly: ['weekly'], monthly: ['monthly'], yearly: ['yearly'], archive: ['archive'] }
 const rowShown = (use: BackupLocation['use'], key: keyof BackupKeep) => ROW_FOR[key].some((t) => !!use[t])
 // The default backup can't switch off Periodic and Daily (weekly / monthly / yearly it can)
 // The archive row is shown only while "Back up the archive here" is on, and then always keeps at least 1
-const rowLocked = (isDefault: boolean | undefined, key: keyof BackupKeep) => key === 'archive' || key === 'manual' || (!!isDefault && (key === 'interval' || key === 'daily'))
+const rowLocked = (isDefault: boolean | undefined, key: keyof BackupKeep) => key === 'archive' || (!!isDefault && (key === 'interval' || key === 'daily'))
 // "1 week" of periodic backups at this interval (every 4 h: 42)
 const weekOf = (h: number) => Math.round((7 * 24) / h)
 // What is really saved: rows that are hidden count as 0
@@ -99,8 +102,8 @@ const nextLabel = (d: Date | null) => {
   const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1)
   return d.toDateString() === today.toDateString() ? hhmm(d) : d.toDateString() === tomorrow.toDateString() ? `tomorrow ${hhmm(d)}` : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${hhmm(d)}`
 }
-const ROLE: Record<string, string> = { latest: 'Latest', manual: 'Manual', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly', archive: 'Archive' }
-const ORDER = ['yearly', 'monthly', 'weekly', 'daily', 'latest', 'manual', 'archive']
+const ROLE: Record<string, string> = { latest: 'Latest', periodic: 'Periodic', manual: 'Manual', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly', archive: 'Archive' }
+const ORDER = ['latest', 'yearly', 'monthly', 'weekly', 'daily', 'periodic', 'manual', 'archive']
 // OK, but the archive was not (fully) included: shown in amber, not green
 const warned = (r: BackupRun) => r.ok && !!r.results?.some((x) => x.archiveWarning)
 const keptRoles = (r: BackupRun) => ORDER.filter((k) => r.results?.some((x) => x.keptAs?.includes(k)))
@@ -129,13 +132,15 @@ const btnOutline = 'inline-flex items-center gap-2 rounded-full px-4 py-2 text-b
 // reaches furthest back wins (e.g. 50 monthly = over 4 years, even with only 2 yearly).
 // Weekly / monthly / yearly are their own runs, so the rows add up (the newest may overlap a little).
 function keepSummary(k: BackupKeep, h: number, use?: BackupLocation['use']) {
-  const total = k.interval + k.daily + k.weekly + k.monthly + k.yearly + (use?.manual ? (k.manual ?? 0) : 0)
-  if (!total) return 'No backups are kept.'
+  const manualAll = !!use?.manual && k.manual === NO_LIMIT
+  const total = k.interval + k.daily + k.weekly + k.monthly + k.yearly + (use?.manual && !manualAll ? (k.manual ?? 0) : 0)
+  const all = manualAll ? ' Plus every manual backup (no limit).' : ''
+  if (!total) return manualAll ? 'Every manual backup is kept (no limit).' : 'No backups are kept.'
   const periodic = !use || use.quick
   const days = Math.max(periodic ? (k.interval * h) / 24 : 0, k.daily, k.weekly * 7, k.monthly * 30.44, k.yearly * 365.25)
   const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
   let back: string
-  if (days === 0) return `Approximately ${total} backups saved (the latest manual ones).` // only manual backups: no fixed time span
+  if (days === 0) return `Approximately ${total} backups saved (the latest manual ones).${all}` // only manual backups: no fixed time span
   if (days < 1) back = plural(Math.max(1, Math.round(days * 24)), 'hour')
   else if (days < 14) back = plural(Math.round(days), 'day')
   else if (days < 61) back = plural(Math.round(days / 7), 'week')
@@ -145,7 +150,7 @@ function keepSummary(k: BackupKeep, h: number, use?: BackupLocation['use']) {
     const months = Math.round((days - years * 365.25) / 30.44)
     back = months && months < 12 ? `${plural(years, 'year')} ${plural(months, 'month')}` : plural(years + (months >= 12 ? 1 : 0), 'year')
   }
-  return `Approximately ${total} backups saved, back to ${back}.`
+  return `Approximately ${total} backups saved, back to ${back}.${all}`
 }
 
 function useToken() {
@@ -236,7 +241,7 @@ export default function AdminBackupsPage() {
   }
 
   async function backUpNow() {
-    const ok = await confirm({ title: 'Back up now?', message: 'Mail keeps working while the backup runs.', confirmText: 'Back up now' })
+    const ok = await confirm({ title: 'Back up now?', message: 'Mail keeps working while the backup runs. Afterwards, old backups beyond each location’s saved backups limit are removed.', confirmText: 'Back up now' })
     if (ok) await act(() => adminApi.runBackup(getToken(), 'quick'), 'Backup requested')
   }
 
@@ -765,9 +770,10 @@ function LocationDialog({
     }
     if (before.use.archive && !f.use.archive) out.push(`The archive is no longer backed up to ${f.name}. If no other location backs it up, the archive has no backup.`)
     if (!before.use.archive && f.use.archive) out.push(`The archive is also backed up to ${f.name}, once a day at ${settings.schedule.archiveAt ?? '03:00'}. The first time copies the whole archive and takes longer.`)
-    const fewer = KEEP_ROWS.filter((r) => f.keep[r.key] < before.keep[r.key]).map((r) => `${r.label(h)} ${before.keep[r.key]} → ${f.keep[r.key]}`)
-    if (fewer.length) out.push(`Fewer saved backups (${fewer.join(', ')}): older backups beyond the new limit are DELETED FOR GOOD at the next daily backup.`)
-    if (KEEP_ROWS.some((r) => f.keep[r.key] > before.keep[r.key])) out.push('More saved backups: uses more disk space.')
+    if (f.use.manual && f.keep.manual === NO_LIMIT && before.keep.manual !== NO_LIMIT) out.push('Manual backups: no limit. They are never deleted automatically; they stay until you set a limit again.')
+    const fewer = KEEP_ROWS.filter((r) => f.keep[r.key] < before.keep[r.key]).map((r) => `${r.label(h)} ${showNum(before.keep[r.key])} → ${showNum(f.keep[r.key])}`)
+    if (fewer.length) out.push(`Fewer saved backups (${fewer.join(', ')}): older backups beyond the new limit are DELETED FOR GOOD at the next daily or manual backup.`)
+    if (KEEP_ROWS.some((r) => f.keep[r.key] > before.keep[r.key] && !(r.key === 'manual' && f.keep.manual === NO_LIMIT))) out.push('More saved backups: uses more disk space.')
     if (before.name !== f.name) out.push(`Renamed to ${f.name}.`)
     if (!out.length) out.push('No change.')
     return out
@@ -842,7 +848,9 @@ function LocationDialog({
                         const on = e.target.checked
                         // Archive goes with the Daily backup: ticking it ticks Daily, unticking Daily unticks it
                         const use = { ...form.use, [u.key]: on }
-                        setForm({ ...form, use })
+                        // Manual ticked again: start with its limit (3), not "no limit"
+                        const keep = u.key === 'manual' && on && !form.keep.manual ? { ...form.keep, manual: lastKeep.current.manual || DEFAULT_KEEP.manual } : form.keep
+                        setForm({ ...form, use, keep })
                       }}
                     />
                     {u.label(h)}
@@ -869,7 +877,7 @@ function LocationDialog({
             </span>
             <div className="space-y-2">
               {KEEP_ROWS.filter((r) => rowShown(form.use, r.key)).map((r) => {
-                const on = form.keep[r.key] > 0
+                const on = form.keep[r.key] > 0 && form.keep[r.key] !== NO_LIMIT
                 const locked = rowLocked(form.isDefault, r.key)
                 const label = r.label(h)
                 return (
@@ -880,10 +888,23 @@ function LocationDialog({
                         className="size-4 accent-brand-700"
                         checked={on}
                         disabled={locked}
-                        title={locked ? 'Always on for the default backup' : on ? 'Stop keeping this kind' : 'Keep this kind'}
+                        title={
+                          locked
+                            ? r.key === 'archive'
+                              ? 'Always on while the archive is backed up here'
+                              : 'Always on for the default backup'
+                            : r.key === 'manual'
+                              ? on
+                                ? 'Uncheck: keep every manual backup (no limit)'
+                                : 'Check: keep only the latest manual backups'
+                              : on
+                                ? 'Stop keeping this kind'
+                                : 'Keep this kind'
+                        }
                         onChange={(e) => {
                           if (!e.target.checked) lastKeep.current[r.key] = form.keep[r.key]
-                          setForm({ ...form, keep: { ...form.keep, [r.key]: e.target.checked ? lastKeep.current[r.key] || DEFAULT_KEEP[r.key] || 1 : 0 } })
+                          const off = r.key === 'manual' ? NO_LIMIT : 0 // manual unchecked = no limit
+                          setForm({ ...form, keep: { ...form.keep, [r.key]: e.target.checked ? lastKeep.current[r.key] || DEFAULT_KEEP[r.key] || 1 : off } })
                         }}
                       />
                       <span className={on ? '' : 'text-gray-400'}>
@@ -911,7 +932,7 @@ function LocationDialog({
                       aria-label={`${label}: keep up to`}
                       className="w-20 rounded-xl bg-gray-50 px-3 py-2 text-right outline-none ring-1 ring-gray-200 focus:bg-white focus:ring-2 focus:ring-brand-200 disabled:cursor-not-allowed disabled:text-gray-300"
                       value={on ? form.keep[r.key] : ''}
-                      placeholder="—"
+                      placeholder={r.key === 'manual' ? 'No limit' : '—'}
                       onChange={(e) => setForm({ ...form, keep: { ...form.keep, [r.key]: Math.max(1, Number(e.target.value) || 1) } })}
                     />
                   </div>
@@ -1083,15 +1104,33 @@ function HistoryCard({ history, hours, isSuper, locations }: { history: BackupRu
                   ) : null}
                 </span>
                 <span className="col-span-2 flex min-w-0 flex-wrap gap-1.5 sm:order-3 sm:flex-1">
-                  {(r.results ?? []).map((x) => (
-                    <span
-                      key={x.locationId}
-                      title={x.archiveWarning}
-                      className={`rounded-full px-2 py-0.5 text-xs ${!x.ok ? 'bg-red-50 text-red-700' : x.archiveWarning ? 'bg-amber-50 text-amber-800' : 'bg-green-50 text-green-800'}`}
-                    >
-                      {!x.ok ? '✗' : x.archiveWarning ? '⚠' : '✓'} {x.name}
-                    </span>
-                  ))}
+                  {(r.results ?? []).map((x) => {
+                    // Per location: still saved there, removed there by its limit, or not decided yet
+                    const l = locations.find((y) => y.id === x.locationId)
+                    const removed = x.ok && !!x.removed
+                    const pending = x.ok && !x.removed && !x.keptAs?.length
+                    const title = x.archiveWarning
+                      ? x.archiveWarning
+                      : removed
+                        ? `Removed from ${x.name} by its saved backups limit`
+                        : pending
+                          ? l?.type === 'office'
+                            ? `Saved on ${x.name}. The office box checks its limit itself at ${l.cleanupAt ?? '23:30'}.`
+                            : `Saved on ${x.name}. Checked by the limit at the next cleanup.`
+                          : x.ok
+                            ? `Saved on ${x.name}`
+                            : undefined
+                    return (
+                      <span
+                        key={x.locationId}
+                        title={title}
+                        className={`rounded-full px-2 py-0.5 text-xs ${!x.ok ? 'bg-red-50 text-red-700' : x.archiveWarning ? 'bg-amber-50 text-amber-800' : removed ? 'bg-gray-100 text-gray-400 line-through' : 'bg-green-50 text-green-800'}`}
+                      >
+                        {!x.ok ? '✗' : x.archiveWarning ? '⚠' : removed ? '' : '✓'} {x.name}
+                        {pending && ' ⏳'}
+                      </span>
+                    )
+                  })}
                   {!r.results?.length && !r.ok && <span className="text-xs text-red-700">Failed before copying</span>}
                 </span>
               </div>
