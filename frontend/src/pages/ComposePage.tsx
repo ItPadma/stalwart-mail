@@ -32,7 +32,7 @@ function Compose() {
   const { sender } = useMailApi() // reply-all leaves out the address you send from (you, or e.g. sales@)
   const { data: original, isLoading } = useEmail(mode === 'new' ? undefined : id)
   const refresh = useRefreshMail()
-  const { notify } = useNotice()
+  const { notify, fail } = useNotice()
   const navigate = useNavigate()
 
   let initial: ComposeInitial | null = { mode: 'new' }
@@ -59,9 +59,10 @@ function Compose() {
               notify('Draft saved')
               navigate(back)
             }}
-            onSent={(waiting) => {
+            onSent={(waiting, refused) => {
               refresh()
-              notify(waiting ? 'Sent for admin approval: it is delivered once an admin releases it.' : 'Email sent ✓')
+              if (refused.length) fail(new Error(`Sent, but not to ${refused.map((r) => `${r.email} (${r.reason})`).join(', ')}.`))
+              else notify(waiting ? 'Sent for admin approval: it is delivered once an admin releases it.' : 'Email sent ✓')
               navigate(back)
             }}
           />

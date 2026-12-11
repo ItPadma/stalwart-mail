@@ -132,9 +132,15 @@ export function createMailApi(getToken: () => string, session: Session, accountI
     },
 
     // Send. If the email was a saved draft, that draft is removed after sending.
-    // Send. If the email was a saved draft, that draft is removed after sending.
     // Returns waitingForApproval = true when the server's virus/attachment check held it in quarantine.
-    async send(input: SendInput, onStatus: (text: string) => void, oldDraftId?: string): Promise<{ waitingForApproval: boolean }> {
+    // Returns refused = recipients the server refused right away (e.g. an address of ours that doesn't exist):
+    // Stalwart sends no bounce for those, it only reports them in the submission's deliveryStatus.
+    // When every recipient is refused the email goes back to Drafts (draftId) instead of staying in Sent.
+    async send(
+      input: SendInput,
+      onStatus: (text: string) => void,
+      oldDraftId?: string,
+    ): Promise<{ waitingForApproval: boolean; refused: { email: string; reason: string }[]; allRefused: boolean; draftId?: string }> {
       const uploaded = await uploadFiles(input.files, onStatus)
 
       onStatus('Sending…')
@@ -162,18 +168,32 @@ export function createMailApi(getToken: () => string, session: Session, accountI
       if (input.originalId && input.originalKeyword) {
         calls.push(['Email/set', { accountId, update: { [input.originalId]: { [`keywords/${input.originalKeyword}`]: true } } }, 'o'])
       }
+      // What happened to each recipient (filled in straight away for recipients refused while sending)
+      calls.push(['EmailSubmission/get', { accountId, '#ids': { resultOf: 's', name: 'EmailSubmission/set', path: '/created/*/id' } }, 'ds'])
+      let responses: Awaited<ReturnType<typeof call>>
       try {
-        await call(calls)
-        return { waitingForApproval: false }
+        responses = await call(calls)
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)
         // The server's check kept it in quarantine: it answers "250 … queued" but the email is not sent yet.
         // Clean up the prepared copy and the old draft: the quarantine holds the email now.
         const held = /forbiddenToSend/i.test(msg) && /\b250\b/.test(msg)
         await call([['Email/set', { accountId, destroy: [emailId, ...(held && oldDraftId ? [oldDraftId] : [])] }, 'd']]).catch(() => {})
-        if (held) return { waitingForApproval: true }
+        if (held) return { waitingForApproval: true, refused: [], allRefused: false }
         throw e
       }
+      const status = (responses.find((r) => r[2] === 'ds')?.[1]?.list?.[0]?.deliveryStatus ?? {}) as Record<string, { delivered?: string; smtpReply?: string }>
+      const refused = Object.entries(status)
+        .filter(([, s]) => s.delivered === 'no')
+        .map(([email, s]) => ({ email, reason: /does not exist|unknown|no such/i.test(s.smtpReply ?? '') ? 'address does not exist' : (s.smtpReply ?? 'refused').replace(/^\d{3}\s+[\d.]+\s*/, '') }))
+      const recipients = new Set([...input.to, ...input.cc].map((a) => a.toLowerCase()))
+      const allRefused = refused.length > 0 && [...recipients].every((r) => refused.some((x) => x.email.toLowerCase() === r))
+      if (allRefused) {
+        // nobody got it: put it back in Drafts so it can be corrected and sent again
+        await call([['Email/set', { accountId, update: { [emailId]: { mailboxIds: { [input.draftsId]: true }, 'keywords/$draft': true } } }, 'b']]).catch(() => {})
+        return { waitingForApproval: false, refused, allRefused: true, draftId: emailId }
+      }
+      return { waitingForApproval: false, refused, allRefused: false }
     },
   }
 }

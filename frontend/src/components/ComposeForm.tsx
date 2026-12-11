@@ -28,7 +28,7 @@ export default function ComposeForm({
   onCancel,
 }: {
   initial: ComposeInitial
-  onSent: (waitingForApproval: boolean) => void
+  onSent: (waitingForApproval: boolean, refused: { email: string; reason: string }[]) => void
   onSaved: () => void
   onCancel: (discarded: boolean) => void
 }) {
@@ -249,7 +249,14 @@ export default function ComposeForm({
         setStatus,
         draftId.current,
       )
-      onSent(result.waitingForApproval || heldList.length > 0)
+      if (result.allRefused) {
+        // Nobody got it (e.g. a mistyped address of ours): stay here, the email is back in Drafts
+        finished.current = false
+        if (result.draftId) draftId.current = result.draftId
+        const list = result.refused.map((r) => `${r.email} (${r.reason})`).join(', ')
+        return setError(`Not sent: ${list}. Check the address and send again.`)
+      }
+      onSent(result.waitingForApproval || heldList.length > 0, result.refused)
     } catch (e) {
       finished.current = false
       setError(e instanceof Error ? e.message : String(e))
