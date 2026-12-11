@@ -1,15 +1,18 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { KeyRound, Mail, ShieldCheck } from 'lucide-react'
-import { useRef, useState, type FormEvent } from 'react'
+import { Globe, KeyRound, Mail, ShieldCheck } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useAuth } from 'react-oidc-context'
 import { adminApi } from '../api/admin'
+import { calendarApi } from '../api/calendar'
 import AppLayout from '../components/AppLayout'
 import AppPasswordsCard from '../components/AppPasswordsCard'
 import { OWN_DOMAIN } from '../config'
 import { useConfirm } from '../hooks/useConfirm'
+import { useMyZone } from '../hooks/useCalendar'
 import { useNotice } from '../hooks/useNotice'
+import { deviceZone, zoneLabel, zoneList, zoneShort } from '../utils/calendarTime'
 
-// Account & security, for everyone: change password, recovery email (for "Forgot password"), app passwords (phones, Outlook).
+// Account & security, for everyone: change password, time zone, recovery email (for "Forgot password"), app passwords (phones, Outlook).
 const card = 'rounded-xl bg-white p-5 shadow-sm ring-1 ring-black/5'
 const field = 'w-full rounded-xl bg-gray-50 px-3 py-2.5 outline-none ring-1 ring-gray-200 focus:bg-white focus:ring-2 focus:ring-brand-200'
 const primary = 'rounded-full bg-brand-800 px-5 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-40'
@@ -23,6 +26,27 @@ export default function AccountSecurityPage() {
   const { notify, fail } = useNotice()
   const confirm = useConfirm()
   const { data, isLoading } = useQuery({ queryKey: ['account', 'security'], queryFn: () => adminApi.mySecurity(token.current) })
+
+  // Time zone: how times are shown everywhere (calendar, reminders) and the clock new events are typed in
+  const { zone, loaded: zoneLoaded } = useMyZone()
+  const device = deviceZone()
+  const [zoneBusy, setZoneBusy] = useState(false)
+  async function changeZone(z: string) {
+    setZoneBusy(true)
+    try {
+      await calendarApi.setTimeZone(token.current, z)
+      await qc.invalidateQueries({ queryKey: ['account', 'settings'] })
+      notify(`Time zone changed to ${zoneShort(z)}`)
+    } catch (e) {
+      fail(e)
+    } finally {
+      setZoneBusy(false)
+    }
+  }
+  // "Open settings" from the calendar reminder lands here: scroll to the time zone
+  useEffect(() => {
+    if (window.location.hash === '#time-zone') document.getElementById('time-zone')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [])
 
   // step 1: type the address -> code sent; step 2: type the code
   const [editing, setEditing] = useState(false)
@@ -80,6 +104,38 @@ export default function AccountSecurityPage() {
             <button className={secondary} onClick={() => auth.signinRedirect({ extraQueryParams: { kc_action: 'UPDATE_PASSWORD' } })}>
               Change password
             </button>
+          </section>
+
+          <section id="time-zone" className={card}>
+            <h2 className="mb-1 flex items-center gap-2 font-semibold">
+              <Globe size={18} className="text-gray-500" /> Time zone
+            </h2>
+            <p className="mb-3 text-sm text-gray-600">
+              Times in your calendar and reminders are shown in this zone, and new events use it. Change it when you move to another office or travel. Others still see times in their own zone.
+            </p>
+            {!zoneLoaded ? (
+              <div className="h-10 animate-pulse rounded-xl bg-gray-100" />
+            ) : (
+              <>
+                <select className={field} value={zone} disabled={zoneBusy} onChange={(e) => void changeZone(e.target.value)} aria-label="Time zone">
+                  {zoneList().map((z) => (
+                    <option key={z} value={z}>
+                      {zoneLabel(z)}
+                    </option>
+                  ))}
+                </select>
+                {device !== zone && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                    <span className="min-w-0 flex-1">
+                      This device is on <b>{zoneShort(device)}</b>.
+                    </span>
+                    <button className="rounded-full bg-amber-600 px-3 py-1.5 font-medium text-white hover:bg-amber-700 disabled:opacity-40" disabled={zoneBusy} onClick={() => void changeZone(device)}>
+                      Use {zoneShort(device)}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
           </section>
 
           <section className={card}>

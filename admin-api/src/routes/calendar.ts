@@ -104,6 +104,7 @@ const Item = z.object({
   everyone: z.boolean().default(true),
   teams: z.array(z.string().trim().toLowerCase().max(64)).max(200).default([]),
   people: z.array(z.string().trim().toLowerCase().email()).max(2000).default([]),
+  moves: z.boolean().default(false),
 })
 calendar.put('/admin/holidays/:year', requireRole(...ADMINS), async (req, res) => {
   const year = String(req.params.year)

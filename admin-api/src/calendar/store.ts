@@ -57,6 +57,7 @@ export type HolidayItem = {
   everyone: boolean // cuti bersama: shown to everyone, or only to these teams / people
   teams: string[] // shared account names, e.g. "sales"
   people: string[] // emails
+  moves?: boolean // the date changes every year (Idul Fitri, Imlek…): "Copy from last year" asks to check it
 }
 export type HolidayFile = { years: Record<string, HolidayItem[]> }
 export const readHolidays = () => readData<HolidayFile>('holidays.json', { years: {} })

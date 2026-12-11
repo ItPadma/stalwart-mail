@@ -156,7 +156,7 @@ export type SharedMailbox = {
   members: Member[]
 }
 // Admin › Holidays
-export type HolidayItem = { id: string; date: string; name: string; kind: 'national' | 'cuti'; follow: boolean; everyone: boolean; teams: string[]; people: string[] }
+export type HolidayItem = { id: string; date: string; name: string; kind: 'national' | 'cuti'; follow: boolean; everyone: boolean; teams: string[]; people: string[]; moves?: boolean }
 export type TeamList = { id: string; name: string; email: string; description: string; recipients: string[]; everyone: boolean; senders: string[] }
 
 // ---------------------------------------------------------------- Admin › Archive

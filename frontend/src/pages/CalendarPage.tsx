@@ -1,8 +1,7 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { CalendarDays, ChevronLeft, ChevronRight, Globe, Plus } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router'
-import { calendarApi, type Occurrence } from '../api/calendar'
+import { useNavigate, useSearchParams } from 'react-router'
+import { type Occurrence } from '../api/calendar'
 import AppLayout from '../components/AppLayout'
 import Dialog from '../components/Dialog'
 import EventDetails from '../components/calendar/EventDetails'
@@ -21,6 +20,7 @@ import {
   fmtDayMonth,
   fmtMonthYear,
   fromWall,
+  isZone,
   nowWall,
   parseLocal,
   startOfDay,
@@ -34,6 +34,7 @@ import {
 type View = 'day' | 'week' | 'month'
 const HIDDEN_KEY = 'calendar.hidden'
 const ZONE_ASKED_KEY = 'calendar.zone-asked'
+const VIEW_ZONE_KEY = 'calendar.view-zone' // this tab only: look at times in another zone, the account setting stays
 const store = {
   get: (k: string) => {
     try {
@@ -53,9 +54,29 @@ const store = {
 
 export default function CalendarPage() {
   const getToken = useToken()
-  const qc = useQueryClient()
   const me = useMe()
-  const { zone } = useMyZone()
+  const { zone: accountZone } = useMyZone()
+  const navigate = useNavigate()
+  // The calendar shows (and new or edited times are typed in) the view zone: the account zone unless picked here
+  const [viewZone, setViewZone] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem(VIEW_ZONE_KEY)
+    } catch {
+      return null
+    }
+  })
+  const zone = viewZone && isZone(viewZone) ? viewZone : accountZone
+  const viewOnly = zone !== accountZone
+  function pickView(z: string) {
+    const v = z === accountZone ? null : z
+    setViewZone(v)
+    try {
+      if (v) sessionStorage.setItem(VIEW_ZONE_KEY, v)
+      else sessionStorage.removeItem(VIEW_ZONE_KEY)
+    } catch {
+      /* private mode: the pick lasts until reload */
+    }
+  }
   const { notify, fail } = useNotice()
   const { session, accounts, calendars, error } = useCalendarAccounts()
   const [params, setParams] = useSearchParams()
@@ -101,19 +122,10 @@ export default function CalendarPage() {
   const newEvent = (start: Date, allDay: boolean) =>
     personal && setEditor({ mode: 'new', accountId: personal.id, start, end: allDay ? addDays(start, 1) : addMinutes(start, 60), allDay })
 
-  // Device in another time zone than the setting: ask once per device zone
+  // Device in another time zone than the account: remind once per pair; the change itself is made in Account & security
   const device = deviceZone()
   const [askZone, setAskZone] = useState(false)
-  useEffect(() => setAskZone(device !== zone && store.get(ZONE_ASKED_KEY) !== `${zone}>${device}`), [device, zone])
-  async function setZone(z: string) {
-    try {
-      await calendarApi.setTimeZone(getToken(), z)
-      await qc.invalidateQueries({ queryKey: ['account', 'settings'] })
-      notify(`Times now shown in ${zoneShort(z)}`)
-    } catch (e) {
-      fail(e)
-    }
-  }
+  useEffect(() => setAskZone(device !== accountZone && store.get(ZONE_ASKED_KEY) !== `${accountZone}>${device}`), [device, accountZone])
 
   return (
     <AppLayout>
@@ -132,7 +144,11 @@ export default function CalendarPage() {
           </button>
           <h1 className="min-w-0 truncate text-base font-semibold sm:text-lg">{title}</h1>
           <div className="ml-auto flex items-center gap-2">
-            <button className="hidden items-center gap-1 rounded-full px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100 sm:inline-flex" onClick={() => setZoneDialog(true)} title="Time zone">
+            <button
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1.5 text-xs ${viewOnly ? 'bg-amber-100 font-medium text-amber-900' : 'text-gray-600 ring-1 ring-gray-200 hover:bg-gray-100'}`}
+              onClick={() => setZoneDialog(true)}
+              title="Show times in another time zone"
+            >
               <Globe size={14} /> {zoneShort(zone)}
             </button>
             <div className="flex rounded-full bg-gray-100 p-0.5 text-sm">
@@ -151,30 +167,36 @@ export default function CalendarPage() {
           </div>
         </div>
 
+        {viewOnly && (
+          <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 bg-amber-50 px-4 py-1.5 text-sm text-amber-900">
+            <span className="flex-1">
+              Showing times in <b>{zoneShort(zone)}</b>. Your account time zone is still <b>{zoneShort(accountZone)}</b>.
+            </span>
+            <button className="rounded-full px-3 py-1 font-medium hover:bg-amber-100" onClick={() => pickView(accountZone)}>
+              Back to {zoneShort(accountZone)}
+            </button>
+          </div>
+        )}
         {askZone && (
           <div className="flex shrink-0 flex-wrap items-center gap-2 bg-amber-50 px-4 py-2 text-sm text-amber-900">
             <Globe size={16} />
-            <span className="flex-1">
-              Your device is on <b>{zoneShort(device)}</b>, but your calendar shows <b>{zoneShort(zone)}</b>. Switch?
+            <span className="min-w-0 flex-1">
+              Your device is on <b>{zoneShort(device)}</b>, but your account is on <b>{zoneShort(accountZone)}</b>. Change your time zone?
             </span>
-            <button
-              className="rounded-full bg-amber-600 px-3 py-1 font-medium text-white hover:bg-amber-700"
-              onClick={() => {
-                store.set(ZONE_ASKED_KEY, `${device}>${device}`)
-                void setZone(device)
-              }}
-            >
-              Switch to {zoneShort(device)}
-            </button>
-            <button
-              className="rounded-full px-3 py-1 hover:bg-amber-100"
-              onClick={() => {
-                store.set(ZONE_ASKED_KEY, `${zone}>${device}`)
-                setAskZone(false)
-              }}
-            >
-              Keep {zoneShort(zone)}
-            </button>
+            <div className="flex gap-2">
+              <button
+                className="rounded-full px-3 py-1.5 hover:bg-amber-100"
+                onClick={() => {
+                  store.set(ZONE_ASKED_KEY, `${accountZone}>${device}`)
+                  setAskZone(false)
+                }}
+              >
+                Not now
+              </button>
+              <button className="rounded-full bg-amber-600 px-3 py-1.5 font-medium text-white hover:bg-amber-700" onClick={() => navigate('/settings/security#time-zone')}>
+                Open settings
+              </button>
+            </div>
           </div>
         )}
         {session && accounts.length === 0 && (
@@ -238,23 +260,38 @@ export default function CalendarPage() {
       />
       <EventEditor start={editor} accounts={accounts} calendars={calendars} session={session} me={me} zone={zone} getToken={getToken} onClose={() => setEditor(null)} onDone={notify} onError={() => {}} />
 
-      <Dialog open={zoneDialog} title="Time zone" onClose={() => setZoneDialog(false)}>
+      <Dialog open={zoneDialog} title="Show times in" onClose={() => setZoneDialog(false)}>
         <div className="space-y-3">
-          <p className="text-sm text-gray-600">Your calendar shows times in this zone. Others still see their own time.</p>
+          <p className="text-sm text-gray-600">
+            Only changes how this calendar shows times, and the clock you type in when you create or edit an event. Your account time zone stays <b>{zoneShort(accountZone)}</b>: change it in
+            Account &amp; security.
+          </p>
           <select
             className="w-full rounded-xl bg-gray-50 px-3 py-2.5 ring-1 ring-gray-200"
             value={zone}
             onChange={(e) => {
-              void setZone(e.target.value)
+              pickView(e.target.value)
               setZoneDialog(false)
             }}
           >
             {zoneList().map((z) => (
               <option key={z} value={z}>
                 {zoneLabel(z)}
+                {z === accountZone ? ' · my account' : ''}
               </option>
             ))}
           </select>
+          {viewOnly && (
+            <button
+              className="w-full rounded-full px-4 py-2.5 text-brand-800 ring-1 ring-brand-200 hover:bg-brand-50"
+              onClick={() => {
+                pickView(accountZone)
+                setZoneDialog(false)
+              }}
+            >
+              Back to my time zone ({zoneShort(accountZone)})
+            </button>
+          )}
         </div>
       </Dialog>
     </AppLayout>
