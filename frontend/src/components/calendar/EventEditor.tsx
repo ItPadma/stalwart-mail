@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { calendarApi, createEvent, guestsOf, locationOf, P, updateEvent, type Alert, type CalAccount, type CalEvent, type Calendar, type Occurrence, type Participant } from '../../api/calendar'
+import { calendarApi, createEvent, guestsOf, locationOf, mailOf, P, updateEvent, type Alert, type CalAccount, type CalEvent, type Calendar, type Occurrence, type Participant } from '../../api/calendar'
 import type { Session } from '../../api/jmap'
 import { addDays, addMinutes, addMonths, dateKey, DAY_MS, fromWall, fmtRange, fmtTime, localString, parseDuration, parseLocal, timeKey, toDuration, toWall, zoneShort } from '../../utils/calendarTime'
 import { isValidAddress } from '../../utils/format'
@@ -207,7 +207,10 @@ function Form({ start, accounts, calendars, session, me, zone, getToken, onClose
       const now = new Date().toISOString()
       if (!editing) {
         const clean = Object.fromEntries(Object.entries(body).filter(([, v]) => v !== null)) as Omit<CalEvent, 'id'>
-        await createEvent(getToken(), session, accountId!, { ...clean, [P.addedBy]: me.email, [P.addedByName]: me.name, [P.changedAt]: now }, guests.length > 0)
+        // ours, so our own invitation emails can find each guest's copy (randomUUID needs https; fallback otherwise)
+        const uid = typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`
+        await createEvent(getToken(), session, accountId!, { ...clean, uid, [P.addedBy]: me.email, [P.addedByName]: me.name, [P.changedAt]: now }, guests.length > 0)
+        if (guests.length) await calendarApi.notifyInvite(getToken(), { uid, invited: guests }).catch(() => {})
         onDone(guests.length ? `Saved. Invitations sent to ${guests.length} guest${guests.length === 1 ? '' : 's'}.` : 'Event saved')
       } else {
         const { calendarIds: _calendarIds, '@type': _type, ...patch } = body
@@ -215,6 +218,31 @@ function Form({ start, accounts, calendars, session, me, zone, getToken, onClose
         void _type
         const wasMeeting = guestsOf(editing.event).length > 0
         await updateEvent(getToken(), session, editing.account.id, editing.event.id, { ...patch, [P.changedBy]: me.email, [P.changedByName]: me.name, [P.changedAt]: now }, wasMeeting || guests.length > 0)
+        // Our own emails: new guests are invited, removed ones get a cancellation, the others hear about a real change
+        const uid = editing.event.uid
+        if (uid && (wasMeeting || guests.length)) {
+          const before = guestsOf(editing.event).map(([, p]) => mailOf(p)).filter(Boolean)
+          // what guests care about: title, time, place, repeat (not the description or reminders)
+          const sig = (x: Partial<CalEvent>) =>
+            JSON.stringify([
+              x.title ?? '',
+              String(x.start ?? '').slice(0, 16),
+              parseDuration(x.duration),
+              x.showWithoutTime ? null : (x.timeZone ?? null),
+              !!x.showWithoutTime,
+              locationOf(x as CalEvent),
+              (x.recurrenceRules ?? []).map((r) => [r.frequency, r.interval ?? 1, r.count ?? null, r.until?.slice(0, 10) ?? null]),
+            ])
+          const changed = sig(patch) !== sig(editing.event)
+          await calendarApi
+            .notifyInvite(getToken(), {
+              uid,
+              invited: guests.filter((g) => !before.includes(g)),
+              cancelled: before.filter((g) => !guests.includes(g)),
+              updated: changed ? guests.filter((g) => before.includes(g)) : [],
+            })
+            .catch(() => {})
+        }
         if (access?.needsCheck && access.creator) {
           await calendarApi
             .notifyChange(getToken(), { team: editing.account.email, to: access.creator.email, title: title.trim() || '(no title)', action: 'changed', when: fmtRange(s, e, allDay) + (allDay ? '' : ` (${zoneShort(zone)})`) })

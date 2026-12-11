@@ -5,11 +5,13 @@ import { requireRole, type Admin } from '../auth.js'
 import { cfg, ROLES } from '../config.js'
 import { readHolidays, readTeamsOff, teamsOf, writeData, type HolidayItem } from '../calendar/store.js'
 import { allow, sendSystemMail } from '../security.js'
+import { handleNotice } from '../calendar/invites.js'
 
 // Calendar parts that are not in Stalwart:
 //   GET  /calendar/holidays?from=YYYY-MM-DD&to=YYYY-MM-DD  -> holidays for ME (national + the cuti bersama that apply to me)
 //   GET  /calendar/teams                                   -> team calendars switched off
 //   POST /calendar/notify-change                           -> email the member who added a team event I changed/deleted
+//   POST /calendar/notify-invite                           -> our own invitation / change / cancel / answer emails (staff only)
 //   GET  /calendar/admin/holidays?year=2027                -> the full list (helpdesk and up)
 //   PUT  /calendar/admin/holidays/:year { items }          -> save (admins)
 //   PUT  /calendar/admin/teams/:name { enabled }           -> team calendar on/off (admins)
@@ -85,6 +87,29 @@ calendar.post('/notify-change', async (req, res) => {
     return res.status(502).json({ error: `The notice could not be sent: ${e instanceof Error ? e.message : String(e)}` })
   }
   res.json({ ok: true })
+})
+
+// After a meeting change in the web app: short emails to the guests inside the company (Stalwart's own are
+// dropped by a mail rule, see calendar/invites.ts). Answered at once; the emails go out in the background.
+const Emails = z.array(z.string().trim().toLowerCase().email()).max(300).default([])
+const InviteNotice = z.object({
+  uid: z.string().trim().min(1).max(300),
+  invited: Emails,
+  updated: Emails,
+  cancelled: Emails,
+  replyTo: z.string().trim().toLowerCase().email().optional(),
+  answer: z.enum(['accepted', 'declined', 'tentative']).optional(),
+})
+calendar.post('/notify-invite', async (req, res) => {
+  const body = InviteNotice.safeParse(req.body)
+  if (!body.success) return res.status(400).json({ error: 'Invalid request' })
+  const n = body.data
+  const count = n.invited.length + n.updated.length + n.cancelled.length + (n.replyTo ? 1 : 0)
+  if (!count) return res.json({ ok: true })
+  if (!allow(`cal-invite:${me(res).id}`, 500, 3600_000)) return res.status(429).json({ error: 'Too many calendar emails this hour.' })
+  const who = me(res)
+  void handleNotice(who, n).catch((e) => console.error('calendar emails:', e instanceof Error ? e.message : e))
+  res.status(202).json({ ok: true })
 })
 
 // ---------------------------------------------------------------- admin

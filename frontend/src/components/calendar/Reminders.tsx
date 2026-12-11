@@ -42,6 +42,7 @@ export default function Reminders() {
   const due = useMemo(() => {
     const out: { id: string; o: Occurrence }[] = []
     for (const o of list) {
+      if (o.event.status === 'cancelled') continue
       for (const a of Object.values(o.event.alerts ?? {})) {
         if (a.action !== 'display') continue
         const base = a.trigger?.relativeTo === 'end' ? o.endUtc : o.startUtc

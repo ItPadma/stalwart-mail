@@ -34,6 +34,8 @@ function BrandScreen({ children }: { children: ReactNode }) {
   )
 }
 
+export const RETURN_KEY = 'login.return-to' // read back in auth/oidc.ts after the login
+
 // Pages that work without signing in (the person can't sign in: forgot password)
 const PUBLIC = ['/forgot-password', '/reset-password']
 
@@ -45,10 +47,19 @@ export default function App() {
 
   // Go straight to the login page (no extra "Sign in" click)
   useEffect(() => {
-    // remember where the person was going (e.g. /calendar from a link in an email), to return there after login
-    if (needsLogin) auth.signinRedirect({ state: { returnTo: window.location.pathname + window.location.search } })
+    if (!needsLogin) return
+    // remember where the person was going (e.g. a meeting link in an email), to return there after login;
+    // kept in this tab's storage too, in case the login answer comes back without it
+    const returnTo = window.location.pathname + window.location.search
+    try {
+      if (returnTo !== '/') sessionStorage.setItem(RETURN_KEY, returnTo)
+    } catch {
+      /* private mode */
+    }
+    auth.signinRedirect({ state: { returnTo } })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [needsLogin])
+
 
   if (isPublic) {
     return (

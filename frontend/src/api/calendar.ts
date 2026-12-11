@@ -70,6 +70,7 @@ export type CalEvent = {
   participants?: Record<string, Participant> | null
   organizerCalendarAddress?: string | null
   alerts?: Record<string, Alert> | null
+  status?: string // 'cancelled': the organiser cancelled the meeting (my copy stays until I remove it)
   [key: string]: unknown
 }
 export type Calendar = { id: string; name: string; color?: string | null; isDefault?: boolean; myRights?: Record<string, boolean> }
@@ -243,5 +244,8 @@ export const calendarApi = {
   // Someone changed or deleted a team event another member added: email that member
   notifyChange: (token: string, body: { team: string; to: string; title: string; action: 'changed' | 'deleted'; when: string; detail?: string }) =>
     api<{ ok: true }>(token, '/calendar/notify-change', { method: 'POST', body: JSON.stringify(body) }),
+  // Our own short emails to guests inside the company (invited / changed / cancelled), or my answer to the organiser
+  notifyInvite: (token: string, body: { uid: string; invited?: string[]; updated?: string[]; cancelled?: string[]; replyTo?: string; answer?: 'accepted' | 'declined' | 'tentative' }) =>
+    api<{ ok: true }>(token, '/calendar/notify-invite', { method: 'POST', body: JSON.stringify(body) }),
 }
 

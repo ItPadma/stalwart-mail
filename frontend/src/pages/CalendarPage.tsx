@@ -109,11 +109,21 @@ export default function CalendarPage() {
 
   const fromUtc = fromWall(rangeStart, zone)
   const toUtc = fromWall(rangeEnd, zone)
-  const { list, isLoading, error: eventsError } = useOccurrences(shown, fromUtc, toUtc, zone)
+  const { list, isLoading, ready, error: eventsError } = useOccurrences(shown, fromUtc, toUtc, zone)
   const holidays = useHolidays(dateKey(rangeStart), dateKey(addDays(rangeEnd, -1)))
   const problem = error ?? eventsError
 
   const [open, setOpen] = useState<Occurrence | null>(null)
+  // Link from our invitation emails: /calendar?event=<uid>&date=YYYY-MM-DD opens that meeting
+  const wanted = params.get('event')
+  useEffect(() => {
+    if (!wanted || !ready) return
+    const hit = list.find((o) => o.event.uid === wanted)
+    if (hit) setOpen(hit)
+    else notify('This meeting is not in your calendar any more.')
+    setParams({ view, date: params.get('date') ?? dateKey(today) }, { replace: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wanted, ready, list])
   const [editor, setEditor] = useState<EditorStart | null>(null)
   const [zoneDialog, setZoneDialog] = useState(false)
 

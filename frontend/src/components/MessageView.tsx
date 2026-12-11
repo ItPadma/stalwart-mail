@@ -83,7 +83,9 @@ export default function MessageView({ id, mailbox, backTo, backLabel }: Props) {
   if (!email) return <p className="text-gray-500">This email no longer exists.</p>
 
   const external = (email.from ?? []).some((a) => !a.email.toLowerCase().endsWith('@' + OWN_DOMAIN))
-  const files = (email.attachments ?? []).filter((a) => !isInlineImage(a))
+  // The nameless text/calendar part of an invitation is the invite itself (shown as the banner), not a file: hide it; event.ics stays
+  const calendarPart = (a: { type: string; name?: string | null }) => !a.name && a.type.toLowerCase().startsWith('text/calendar')
+  const files = (email.attachments ?? []).filter((a) => !isInlineImage(a) && !calendarPart(a))
   const sender = email.from?.[0]
   // Meeting invitation (.ics): it is also in the calendar, where it can be answered
   const invite = (email.attachments ?? []).some((a) => a.type.toLowerCase().startsWith('text/calendar') || (a.name ?? '').toLowerCase().endsWith('.ics'))

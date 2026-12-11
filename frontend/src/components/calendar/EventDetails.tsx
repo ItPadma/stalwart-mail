@@ -1,9 +1,9 @@
 // Click on an event: details, answer an invitation, edit, delete.
 import { useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Bell, CalendarDays, Clock, Mail, MapPin, Repeat, Users, X } from 'lucide-react'
+import { AlertTriangle, Bell, CalendarDays, Clock, Mail, MapPin, Repeat, Users, X, XCircle } from 'lucide-react'
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
-import { calendarApi, destroyEvent, guestsOf, locationOf, meIn, organizerOf, P, updateEvent, type CalAccount, type Occurrence } from '../../api/calendar'
+import { calendarApi, destroyEvent, guestsOf, locationOf, mailOf, meIn, organizerOf, P, updateEvent, type CalAccount, type Occurrence } from '../../api/calendar'
 import type { Session } from '../../api/jmap'
 import { fmtRange, zoneShort } from '../../utils/calendarTime'
 import Dialog from '../Dialog'
@@ -54,13 +54,18 @@ function Body({ occ, all, accounts, session, me, zone, getToken, onClose, onEdit
   const [deleting, setDeleting] = useState(false)
   const [allGuests, setAllGuests] = useState(false)
   const myStatus = mine?.[1].participationStatus ?? 'needs-action'
+  // The organiser cancelled it: my copy stays (faded) until I remove it; nothing to answer any more
+  const cancelled = e.status === 'cancelled'
   // Removing an invitation I haven't answered: decline first, so the organiser knows
-  const declineFirst = access.kind === 'invited' && (myStatus === 'needs-action' || myStatus === 'tentative')
+  const declineFirst = !cancelled && access.kind === 'invited' && (myStatus === 'needs-action' || myStatus === 'tentative')
+  // My answer, also as our own short email to the organiser
+  const tellOrganiser = (answer: 'accepted' | 'declined' | 'tentative') =>
+    e.uid && org ? calendarApi.notifyInvite(getToken(), { uid: e.uid, replyTo: org.email, answer }).catch(() => {}) : Promise.resolve()
   const [understood, setUnderstood] = useState(false)
   const [busy, setBusy] = useState(false)
   const loc = locationOf(e)
   const alerts = Object.values(e.alerts ?? {})
-  const clashes = access.kind === 'invited' ? all.filter((o) => o.key !== occ.key && !o.allDay && !occ.allDay && o.startUtc < occ.endUtc && o.endUtc > occ.startUtc) : []
+  const clashes = access.kind === 'invited' ? all.filter((o) => o.key !== occ.key && o.event.status !== 'cancelled' && !o.allDay && !occ.allDay && o.startUtc < occ.endUtc && o.endUtc > occ.startUtc) : []
   const series = !!e.recurrenceRules?.length
 
   async function act(run: () => Promise<void>, message: string) {
@@ -80,22 +85,29 @@ function Body({ occ, all, accounts, session, me, zone, getToken, onClose, onEdit
 
   const answer = (status: 'accepted' | 'tentative' | 'declined') =>
     act(
-      () => updateEvent(getToken(), session!, occ.account.id, e.id, { [`participants/${mine![0]}/participationStatus`]: status }, true),
+      async () => {
+        await updateEvent(getToken(), session!, occ.account.id, e.id, { [`participants/${mine![0]}/participationStatus`]: status }, true)
+        await tellOrganiser(status)
+      },
       status === 'accepted' ? 'Accepted. The organiser gets your answer.' : status === 'declined' ? 'Declined. The organiser gets your answer.' : 'Answered Maybe.',
     )
 
   const remove = () =>
     act(async () => {
-      if (declineFirst && mine) await updateEvent(getToken(), session!, occ.account.id, e.id, { [`participants/${mine[0]}/participationStatus`]: 'declined' }, true)
+      if (declineFirst && mine) {
+        await updateEvent(getToken(), session!, occ.account.id, e.id, { [`participants/${mine[0]}/participationStatus`]: 'declined' }, true)
+        await tellOrganiser('declined')
+      }
       // Meetings I (or my team) organise: guests get a cancellation. An invitation I remove: just gone from my calendar.
-      const send = guests.length > 0 && access.kind !== 'invited' && access.kind !== 'view'
+      const send = !cancelled && guests.length > 0 && access.kind !== 'invited' && access.kind !== 'view'
       await destroyEvent(getToken(), session!, occ.account.id, e.id, send)
+      if (send && e.uid) await calendarApi.notifyInvite(getToken(), { uid: e.uid, cancelled: guests.map(([, p]) => mailOf(p)).filter(Boolean) }).catch(() => {})
       if (access.needsCheck && access.creator) {
         await calendarApi
           .notifyChange(getToken(), { team: occ.account.email, to: access.creator.email, title: e.title || '(no title)', action: 'deleted', when: fmtRange(occ.start, occ.end, occ.allDay) + (occ.allDay ? '' : ` (${zoneShort(zone)})`) })
           .catch(() => {})
       }
-    }, declineFirst ? 'Declined and removed. The organiser gets your answer.' : guests.length && access.kind !== 'invited' ? 'Deleted. Guests get a cancellation email.' : access.kind === 'invited' ? 'Removed from your calendar' : 'Event deleted')
+    }, cancelled ? 'Removed from your calendar' : declineFirst ? 'Declined and removed. The organiser gets your answer.' : guests.length && access.kind !== 'invited' ? 'Deleted. Guests get a cancellation email.' : access.kind === 'invited' ? 'Removed from your calendar' : 'Event deleted')
 
   return (
     <div className="space-y-4">
@@ -210,7 +222,15 @@ function Body({ occ, all, accounts, session, me, zone, getToken, onClose, onEdit
         )}
       </div>
 
-      {access.kind === 'invited' && mine && (
+      {cancelled && (
+        <div className="flex gap-2 rounded-xl bg-red-50 p-3 text-sm text-red-900">
+          <XCircle size={18} className="mt-0.5 shrink-0" />
+          <span>
+            <b>{org?.name || org?.email || 'The organiser'}</b> cancelled this meeting. It stays here, faded, until you remove it.
+          </span>
+        </div>
+      )}
+      {access.kind === 'invited' && mine && !cancelled && (
         <div className="space-y-2 rounded-xl bg-brand-50 p-3">
           <div className="flex items-center gap-2 text-sm text-brand-900">
             <Mail size={16} /> Invitation from {org?.name || org?.email}. Your answer: <b>{STATUS_TEXT[mine[1].participationStatus ?? 'needs-action']}</b>
@@ -239,7 +259,9 @@ function Body({ occ, all, accounts, session, me, zone, getToken, onClose, onEdit
 
       {deleting ? (
         <div className="space-y-3 rounded-xl bg-red-50 p-3">
-          {access.kind === 'invited' ? (
+          {cancelled ? (
+            <p className="text-sm text-red-900">Remove this cancelled meeting from your calendar?</p>
+          ) : access.kind === 'invited' ? (
             <>
               <p className="text-sm text-red-900">
                 {declineFirst
@@ -272,25 +294,25 @@ function Body({ occ, all, accounts, session, me, zone, getToken, onClose, onEdit
               Cancel
             </button>
             <button
-              disabled={busy || (access.needsCheck && !understood) || (access.kind === 'invited' && myStatus !== 'declined' && !understood)}
+              disabled={busy || (!cancelled && access.needsCheck && !understood) || (!cancelled && access.kind === 'invited' && myStatus !== 'declined' && !understood)}
               className="rounded-full bg-red-600 px-5 py-2 font-medium text-white hover:bg-red-700 disabled:opacity-40"
               onClick={remove}
             >
-              {busy ? 'Working…' : access.kind === 'invited' ? (declineFirst ? 'Decline and remove' : 'Remove') : 'Delete'}
+              {busy ? 'Working…' : cancelled || access.kind === 'invited' ? (declineFirst ? 'Decline and remove' : 'Remove') : 'Delete'}
             </button>
           </div>
         </div>
       ) : (
         <div className="flex justify-end gap-2">
-          {(access.canEdit || access.kind === 'invited') && (
+          {(access.canEdit || access.kind === 'invited' || cancelled) && (
             <button className="mr-auto rounded-full px-4 py-2.5 text-red-700 hover:bg-red-50" onClick={() => setDeleting(true)}>
-              {access.kind === 'invited' ? 'Remove' : 'Delete'}
+              {access.kind === 'invited' || cancelled ? 'Remove' : 'Delete'}
             </button>
           )}
           <button className="rounded-full px-4 py-2.5 text-gray-700 hover:bg-gray-100" onClick={onClose}>
             Close
           </button>
-          {access.canEdit && (
+          {access.canEdit && !cancelled && (
             <button className="rounded-full bg-brand-800 px-5 py-2.5 font-medium text-white hover:bg-brand-900" onClick={() => onEdit(occ)}>
               Edit
             </button>

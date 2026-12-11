@@ -42,7 +42,7 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
         <span className="flex-1 truncate">Calendar</span>
       </NavLink>
       <div className="my-2 border-t border-gray-200" />
-      {mailboxes.map((m) => (
+      {mailboxes.filter(shown).map((m) => (
         <FolderLink key={m.id} mailbox={m} to={`/mail/${folderSlug(m)}`} onNavigate={onNavigate} />
       ))}
 
@@ -135,6 +135,9 @@ function FolderLink({ mailbox: m, to, onNavigate }: { mailbox: Mailbox; to: stri
   )
 }
 
+// "Calendar updates": where Stalwart's own calendar emails wait until admin-api deletes them (not for people)
+const shown = (m: Mailbox) => m.name !== 'Calendar updates'
+
 // One shared mailbox: its name, a "write as" button and its folders
 function SharedSection({ account, onNavigate }: { account: { id: string; name: string }; onNavigate?: () => void }) {
   const { data: boxes = [], isError } = useMailboxes(account.id)
@@ -154,7 +157,7 @@ function SharedSection({ account, onNavigate }: { account: { id: string; name: s
       >
         <Pencil size={16} /> New email
       </button>
-      {boxes.map((m) => (
+      {boxes.filter(shown).map((m) => (
         <FolderLink key={m.id} mailbox={m} to={`/shared/${account.id}/${folderSlug(m)}`} onNavigate={onNavigate} />
       ))}
     </div>

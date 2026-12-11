@@ -65,7 +65,7 @@ export function useOccurrences(accounts: CalAccount[], fromUtc: number, toUtc: n
     for (const { account, events } of q.data ?? []) for (const e of events) out.push(...occurrences(e, account, fromUtc, toUtc, zone))
     return out.sort((a, b) => a.startUtc - b.startUtc || Number(b.allDay) - Number(a.allDay))
   }, [q.data, fromUtc, toUtc, zone])
-  return { list, isLoading: q.isLoading, error: q.error, reload: () => qc.invalidateQueries({ queryKey: ['calendar', 'events'] }) }
+  return { list, isLoading: q.isLoading, ready: !!q.data && !q.isPlaceholderData, error: q.error, reload: () => qc.invalidateQueries({ queryKey: ['calendar', 'events'] }) }
 }
 
 export function useHolidays(from: string, to: string) {

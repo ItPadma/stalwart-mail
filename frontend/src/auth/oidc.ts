@@ -8,12 +8,21 @@ export const oidcConfig = {
   post_logout_redirect_uri: window.location.origin + '/',
   scope: 'openid profile email',
   userStore: new WebStorageStateStore({ store: window.sessionStorage }),
-  // After login: remove ?code=... from the address bar and go back to the page the person asked for
-  // (only a path on this site, never another address)
+  // After login: go back to the page the person asked for (e.g. a meeting link from an email), else '/'.
+  // A full page load there, not a router change: the router has already settled on '/' by now and its
+  // catch-all would send the person to the inbox. They are signed in already (the login is kept in this tab).
+  // Only a path on this site, never another address.
   onSigninCallback: (user?: { state?: unknown }) => {
-    const to = (user?.state as { returnTo?: string } | undefined)?.returnTo
+    let saved: string | null = null
+    try {
+      saved = sessionStorage.getItem('login.return-to')
+      sessionStorage.removeItem('login.return-to')
+    } catch {
+      /* private mode */
+    }
+    const to = (user?.state as { returnTo?: string } | undefined)?.returnTo ?? saved
     const safe = typeof to === 'string' && to.startsWith('/') && !to.startsWith('//') ? to : '/'
-    window.history.replaceState({}, document.title, safe)
-    window.dispatchEvent(new PopStateEvent('popstate')) // let the router see the new address
+    if (safe !== '/') return window.location.replace(safe)
+    window.history.replaceState({}, document.title, '/') // just remove ?code=... from the address bar
   },
 }

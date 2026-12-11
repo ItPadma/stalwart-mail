@@ -17,8 +17,8 @@ type GridProps = {
   onOpen: (o: Occurrence) => void
   me: string // my email: invitations I declined are shown faded
 }
-// An invitation I declined: still there (I can change my mind), but faded and struck through
-const declined = (o: Occurrence, me: string) => o.account.personal && meIn(o.event, me)?.[1].participationStatus === 'declined'
+// An invitation I declined (I can change my mind) or a meeting the organiser cancelled: still there, but faded and struck through
+const declined = (o: Occurrence, me: string) => o.event.status === 'cancelled' || (o.account.personal && meIn(o.event, me)?.[1].participationStatus === 'declined')
 const FADED = 'opacity-50 line-through'
 
 function HolidayChip({ h }: { h: Holiday }) {
@@ -41,9 +41,10 @@ function Chip({ o, accounts, onOpen, showTime, me }: { o: Occurrence; accounts: 
         ev.stopPropagation()
         onOpen(o)
       }}
-      title={o.event.title || '(no title)'}
+      title={`${o.event.status === 'cancelled' ? 'Cancelled: ' : ''}${o.event.title || '(no title)'}`}
     >
       {showTime && !o.allDay && <span className="mr-1 font-medium">{fmtTime(o.start)}</span>}
+      {o.event.status === 'cancelled' ? 'Cancelled: ' : ''}
       {o.event.title || '(no title)'}
     </button>
   )
@@ -164,9 +165,12 @@ export function TimeGrid({ days, today, occs, holidays, accounts, onSlot, onOpen
                         ev.stopPropagation()
                         onOpen(o)
                       }}
-                      title={o.event.title || '(no title)'}
+                      title={`${o.event.status === 'cancelled' ? 'Cancelled: ' : ''}${o.event.title || '(no title)'}`}
                     >
-                      <div className="truncate font-medium">{o.event.title || '(no title)'}</div>
+                      <div className="truncate font-medium">
+                        {o.event.status === 'cancelled' ? 'Cancelled: ' : ''}
+                        {o.event.title || '(no title)'}
+                      </div>
                       {height > 30 && (
                         <div className="truncate opacity-80">
                           {fmtTime(o.start)} – {fmtTime(o.end)}

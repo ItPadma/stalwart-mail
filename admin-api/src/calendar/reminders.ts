@@ -18,9 +18,9 @@ const PER_REQUEST = 3 // accounts per JMAP request (4 calls each; Stalwart allow
 const SENT_FILE = 'reminders-sent.json'
 const LEFT_PREFIX = 'left-'
 
-type Participant = { email?: string; calendarAddress?: string; roles?: Record<string, boolean>; participationStatus?: string }
+export type Participant = { name?: string; email?: string; calendarAddress?: string; roles?: Record<string, boolean>; participationStatus?: string }
 type Alert = { action?: string; trigger?: { offset?: string; relativeTo?: string } }
-type Ev = {
+export type Ev = {
   id: string
   title?: string
   description?: string
@@ -33,11 +33,14 @@ type Ev = {
   recurrenceOverrides?: Record<string, { excluded?: boolean }> | null
   participants?: Record<string, Participant> | null
   alerts?: Record<string, Alert> | null
+  status?: string // 'cancelled': the organiser cancelled it (a guest's copy stays until removed)
+  uid?: string
+  organizerCalendarAddress?: string
 }
 
 // ---------------------------------------------------------------- time helpers (same rules as the web app)
 const fmts = new Map<string, Intl.DateTimeFormat>()
-function wall(utc: number, zone: string) {
+export function wall(utc: number, zone: string) {
   let f = fmts.get(zone)
   if (!f) {
     f = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -47,16 +50,16 @@ function wall(utc: number, zone: string) {
   for (const x of f.formatToParts(new Date(utc))) if (x.type !== 'literal') p[x.type] = Number(x.value)
   return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second)
 }
-function fromWall(w: number, zone: string) {
+export function fromWall(w: number, zone: string) {
   let utc = w - (wall(w, zone) - w)
   utc = w - (wall(utc, zone) - utc)
   return utc
 }
-function parseLocal(s: string) {
+export function parseLocal(s: string) {
   const m = /^(\d{4})-?(\d{2})-?(\d{2})(?:T(\d{2}):?(\d{2})(?::?(\d{2}))?)?/.exec(s)
   return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0)) : NaN
 }
-function duration(d?: string | null) {
+export function duration(d?: string | null) {
   const m = d ? /^(-)?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(d) : null
   if (!m) return 0
   const ms = ((+(m[2] ?? 0) * 7 + +(m[3] ?? 0)) * 1440 + +(m[4] ?? 0) * 60 + +(m[5] ?? 0)) * 60_000 + +(m[6] ?? 0) * 1000
@@ -104,7 +107,7 @@ function starts(e: Ev, from: number, to: number): number[] {
 
 // ---------------------------------------------------------------- who gets it, in which time zone
 const zoneCache = new Map<string, { at: number; zone: string }>()
-async function zoneForEmail(email: string) {
+export async function zoneForEmail(email: string) {
   const hit = zoneCache.get(email)
   if (hit && Date.now() - hit.at < 600_000) return hit.zone
   let zone = DEFAULT_ZONE
@@ -118,7 +121,7 @@ async function zoneForEmail(email: string) {
   zoneCache.set(email, { at: Date.now(), zone })
   return zone
 }
-function whenText(startUtc: number, e: Ev, zone: string) {
+export function whenText(startUtc: number, e: Ev, zone: string) {
   if (e.showWithoutTime) {
     return new Intl.DateTimeFormat('en-GB', { timeZone: DEFAULT_ZONE, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(startUtc)) + ' (all day)'
   }
@@ -174,6 +177,7 @@ async function round() {
         const list = res.find((r) => r[0] === 'CalendarEvent/get' && r[2] === `g${j}`)?.[1]?.list ?? []
         const to = `${a.name}@${cfg.mailDomain}`.toLowerCase()
         for (const e of list) {
+          if (e.status === 'cancelled') continue // cancelled meeting: no reminder
           const mailAlerts = Object.entries(e.alerts ?? {}).filter(([, al]) => al.action === 'email')
           if (!mailAlerts.length) continue
           // an invitation I declined: no reminder
