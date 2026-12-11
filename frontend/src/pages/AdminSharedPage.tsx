@@ -7,6 +7,7 @@ import AppLayout from '../components/AppLayout'
 import Avatar from '../components/Avatar'
 import Dialog from '../components/Dialog'
 import Menu, { type MenuItem } from '../components/Menu'
+import Switch from '../components/Switch'
 import { OWN_DOMAIN } from '../config'
 import { useConfirm } from '../hooks/useConfirm'
 import { useNotice } from '../hooks/useNotice'
@@ -113,6 +114,20 @@ function SharedAccounts({ canEdit, isSuper }: { canEdit: boolean; isSuper: boole
   const { notify, fail } = useNotice()
   const { run } = useAction([['admin', 'shared']])
   const { data = [], isLoading, error } = useQuery({ queryKey: ['admin', 'shared'], queryFn: () => adminApi.listShared(getToken()) })
+  // Team calendar per shared account: on unless an admin switched it off
+  const teamCal = useQuery({ queryKey: ['calendar', 'teams-off'], queryFn: () => adminApi.teamCalendarsOff(getToken()) })
+  const calOn = (m: SharedMailbox) => !(teamCal.data?.off ?? []).includes(m.name.toLowerCase())
+  const { run: runCal } = useAction([['calendar', 'teams-off']])
+  async function switchCalendar(m: SharedMailbox, on: boolean) {
+    const ok = await confirm({
+      title: on ? `Team calendar on for ${m.email}?` : `Team calendar off for ${m.email}?`,
+      message: on
+        ? 'Members see the team calendar again, with every event in it.'
+        : 'Members no longer see this team calendar in the Calendar page. Its events are kept (not deleted) and come back when you switch it on again.',
+      confirmText: on ? 'Switch on' : 'Switch off',
+    })
+    if (ok) await runCal(() => adminApi.setTeamCalendar(getToken(), m.name, on), `Team calendar ${on ? 'on' : 'off'} for ${m.email}`)
+  }
   const [members, setMembers] = useState<string | null>(null)
   const [sizing, setSizing] = useState<string | null>(null)
   const [editing, setEditing] = useState<SharedMailbox | null>(null)
@@ -186,6 +201,10 @@ function SharedAccounts({ canEdit, isSuper }: { canEdit: boolean; isSuper: boole
                 </div>
               </div>
               <div className="flex items-center gap-1">
+                <label className="mr-2 flex items-center gap-2 text-xs text-gray-600" title="Members share a calendar in the Calendar page">
+                  Team calendar
+                  <Switch checked={calOn(m)} disabled={!canEdit || teamCal.isLoading} onChange={(on) => void switchCalendar(m, on)} label={`Team calendar for ${m.email}`} />
+                </label>
                 <button className={outlineBtn} onClick={() => setMembers(m.name)}>
                   <UsersRound size={16} /> Members
                 </button>

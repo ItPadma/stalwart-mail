@@ -9,6 +9,7 @@ Standard library only. Used by setup.sh; can also be run by hand.
   tls       server: Let's Encrypt for mx.<domain> through Cloudflare (DNS-01), DKIM records to Cloudflare
   apikey    server: create the admin-api key and print it
   allow-docker  never block Docker's own addresses (host scripts, Nginx); unblocks them if blocked
+  calendar  invitations answered on mail.<domain>/calendar/rsvp, invitations into the calendar, Stalwart's own reminder emails off
   show      print one type, e.g.  show Jmap   (for checking and troubleshooting)
 
 Login: --token (API key, Bearer) or --user/--password (the recovery admin, Basic).
@@ -466,6 +467,40 @@ def cmd_allow_docker(a):
         say(f"unblocked: {', '.join(gone)}", "OK  ")
 
 
+def cmd_calendar(a):
+    """Calendar settings the web app relies on:
+      - HTTP RSVP links point to https://mail.<domain>/calendar/rsvp (mx. is for admins only)
+      - incoming invitations are put into the calendar (as "no answer yet"), so they can be answered there
+      - Stalwart's reminder emails are off: admin-api sends them in our own design"""
+    api = Api(a.url, a.token, a.user, a.password)
+    url = f"https://mail.{a.domain}/calendar/rsvp" if a.domain != "laptop" else None
+    wanted = {
+        "CalendarScheduling": {"enable": True, "httpRsvpEnable": True, "autoAddInvitations": True, **({"httpRsvpUrl": url} if url else {})},
+        "CalendarAlarm": {"enable": False},  # reminder emails are sent by admin-api in our own design
+    }
+    bad = 0
+    for typ, upd in wanted.items():
+        have, err = api.get(typ, singleton=True)
+        if err:
+            say(f"{typ}: not available on this Stalwart version ({err.get('type')})", "FIX ")
+            bad += 1
+            continue
+        cur = have[0] if have else {}
+        diff = {k: v for k, v in upd.items() if cur.get(k) != v}
+        if not diff:
+            say(f"{typ}: already set", "OK  ")
+            continue
+        ok, info = push(api, typ, {"update": {"singleton": diff}}, keep=tuple(k for k in diff if k != "httpRsvpUrl"))
+        skipped = info.get("skipped") if ok and isinstance(info, dict) else None
+        if ok:
+            say(f"{typ}: set {', '.join(f'{k}={v}' for k, v in diff.items() if k not in (skipped or []))}" + (f" (skipped: {', '.join(skipped)})" if skipped else ""), "OK  ")
+        else:
+            say(f"{typ}: refused {json.dumps(info)[:300]}", "FIX ")
+            bad += 1
+    if bad:
+        sys.exit(1)
+
+
 def cmd_show(a):
     api = Api(a.url, a.token, a.user, a.password)
     lst, err = api.get(a.type)
@@ -488,8 +523,9 @@ def main():
     ak = sub.add_parser("apikey"); ak.add_argument("--networks", default="172.16.0.0/12,127.0.0.0/8")
     ad = sub.add_parser("allow-docker"); ad.add_argument("--networks", default="172.16.0.0/12,127.0.0.0/8")
     s = sub.add_parser("show"); s.add_argument("type")
+    c = sub.add_parser("calendar"); c.add_argument("--domain", required=True, help='the real domain, or "laptop" (leaves the RSVP address alone)')
     a = p.parse_args()
-    {"export": cmd_export, "bootstrap": cmd_bootstrap, "apply": cmd_apply, "tls": cmd_tls, "apikey": cmd_apikey, "allow-docker": cmd_allow_docker, "show": cmd_show}[a.cmd](a)
+    {"export": cmd_export, "bootstrap": cmd_bootstrap, "apply": cmd_apply, "tls": cmd_tls, "apikey": cmd_apikey, "allow-docker": cmd_allow_docker, "show": cmd_show, "calendar": cmd_calendar}[a.cmd](a)
 
 
 if __name__ == "__main__":

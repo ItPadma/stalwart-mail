@@ -8,6 +8,12 @@ export const oidcConfig = {
   post_logout_redirect_uri: window.location.origin + '/',
   scope: 'openid profile email',
   userStore: new WebStorageStateStore({ store: window.sessionStorage }),
-  // Remove ?code=... from the address bar after login
-  onSigninCallback: () => window.history.replaceState({}, document.title, '/'),
+  // After login: remove ?code=... from the address bar and go back to the page the person asked for
+  // (only a path on this site, never another address)
+  onSigninCallback: (user?: { state?: unknown }) => {
+    const to = (user?.state as { returnTo?: string } | undefined)?.returnTo
+    const safe = typeof to === 'string' && to.startsWith('/') && !to.startsWith('//') ? to : '/'
+    window.history.replaceState({}, document.title, safe)
+    window.dispatchEvent(new PopStateEvent('popstate')) // let the router see the new address
+  },
 }

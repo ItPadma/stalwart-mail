@@ -5,8 +5,9 @@ import { EMAIL, isLocked, mask, recoveryOf, setRecoveryEmail, unlock } from '../
 import { requireRole, type Admin } from '../auth.js'
 import { cfg, ROLES } from '../config.js'
 import { kc } from '../keycloak.js'
-import { createUser, folders, listAccounts, destroyAppPasswords, listAppPasswords, removeAllAppPasswords, updateAccount, type StalwartAccount } from '../stalwart.js'
+import { createUser, folders, listAccounts, destroyAppPasswords, listAppPasswords, organisedMeetings, removeAllAppPasswords, updateAccount, type StalwartAccount } from '../stalwart.js'
 import { createExportLink } from './export.js'
+import { DEFAULT_ZONE, isZone, readZones, setZone } from '../calendar/store.js'
 import { tempPassword, usernameFrom } from '../util.js'
 
 export const staff = Router()
@@ -96,6 +97,7 @@ staff.get('/', requireRole(...HELPDESK_UP), async (req, res) => {
   const roleOfId = (id?: string): RoleChoice =>
     superIds.has(id) ? 'super-admin' : adminOnlyIds.has(id) ? 'admin' : helpIds.has(id) ? 'helpdesk' : monIds.has(id) ? 'monitoring' : audIds.has(id) ? 'auditor' : 'staff'
   const locked = await lockedIds(users.map((u) => u.id!).filter(Boolean))
+  const zones = await readZones()
 
   res.json(
     users
@@ -119,6 +121,7 @@ staff.get('/', requireRole(...HELPDESK_UP), async (req, res) => {
           role: roleOfId(u.id),
           locked: locked.has(u.id!), // too many wrong passwords: Keycloak blocks sign-in for a while
           recoveryEmail: recoveryOf(u),
+          timeZone: isZone(zones[u.id!]) ? zones[u.id!] : DEFAULT_ZONE, // calendar time zone
           createdAt: u.createdTimestamp ?? null,
           mailbox: box ? { id: box.id, quotaBytes: box.quotas?.maxDiskQuota ?? null, usedBytes: box.usedDiskQuota ?? 0 } : null,
         }
@@ -153,6 +156,7 @@ const CreateStaff = z.object({
     .optional(),
   quotaGB: z.number().min(0.5).max(100).default(cfg.defaultQuotaGB),
   role: z.enum(ROLE_CHOICES).default('staff'),
+  timeZone: z.string().default(DEFAULT_ZONE).refine(isZone, 'Unknown time zone'),
 })
 
 // POST /admin-api/staff  -> Keycloak user (temporary password) + Stalwart mailbox with quota.
@@ -188,6 +192,7 @@ staff.post('/', requireRole(...ADMINS), async (req, res) => {
     })
     keycloakId = created.id
     if (input.role !== 'staff') await setRole(client, created.id, input.role)
+    if (input.timeZone !== DEFAULT_ZONE) await setZone(created.id, input.timeZone)
     await createUser({ name: username, description: `${input.firstName} ${input.lastName}`.trim(), quotaBytes: Math.round(input.quotaGB * GB) })
   } catch (e) {
     if (keycloakId) await client.users.del({ id: keycloakId }).catch(() => {}) // undo step 1
@@ -195,7 +200,7 @@ staff.post('/', requireRole(...ADMINS), async (req, res) => {
     throw e
   }
 
-  await audit(admin, 'staff.create', email, 'ok', `quota ${input.quotaGB} GB, role ${ROLE_TEXT[input.role]}`)
+  await audit(admin, 'staff.create', email, 'ok', `quota ${input.quotaGB} GB, role ${ROLE_TEXT[input.role]}, time zone ${input.timeZone}`)
   res.status(201).json({ username, email, temporaryPassword: password })
 })
 
@@ -381,6 +386,32 @@ staff.patch('/:id/quota', requireRole(...ADMINS), async (req, res) => {
   }
   await audit(t.admin, 'staff.quota', t.email, 'ok', `${parsed.data.quotaGB} GB`)
   res.json({ ok: true })
+})
+
+// PUT /:id/time-zone { timeZone } -> the person's calendar time zone
+staff.put('/:id/time-zone', requireRole(...ADMINS), async (req, res) => {
+  const zone = (req.body ?? {}).timeZone
+  if (!isZone(zone)) return res.status(400).json({ error: 'Unknown time zone.' })
+  const t = await loadTarget(req.params.id, res)
+  if (!t) return
+  await setZone(t.user.id!, zone)
+  await audit(t.admin, 'staff.timeZone', t.email, 'ok', `Calendar time zone ${zone}`)
+  res.json({ ok: true })
+})
+
+// GET /:id/organised-meetings -> upcoming meetings this person organises (warning before Deactivate:
+// after it nobody can change or cancel them, and guests get no updates)
+staff.get('/:id/organised-meetings', requireRole(...ADMINS), async (req, res) => {
+  const t = await loadTarget(req.params.id, res)
+  if (!t) return
+  const { active } = mailboxOf(t.username, await listAccounts())
+  if (!active) return res.json({ count: 0, items: [] })
+  try {
+    const items = await organisedMeetings(active.id, t.email)
+    res.json({ count: items.length, items: items.slice(0, 10) })
+  } catch (e) {
+    res.json({ count: 0, items: [], error: e instanceof Error ? e.message : String(e) })
+  }
 })
 
 // POST /:id/leaver ("Deactivate") -> sign-in disabled + signed out; mailbox kept (renamed), so new mail to the address is rejected
