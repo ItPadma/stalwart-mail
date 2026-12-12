@@ -65,7 +65,8 @@ async function ensureRule(accountId: string, name: string) {
 
 async function renameCalendar(accountId: string) {
   const res = await jmapCall([['Calendar/get', { accountId, ids: null, properties: ['name'] }, 'g']], [CORE, CAL])
-  const stalwart = ((res[0][1].list ?? []) as { id: string; name?: string }[]).filter((c) => c.name === 'Stalwart Calendar')
+  // Stalwart names it "Stalwart Calendar (ani@…)"
+  const stalwart = ((res[0][1].list ?? []) as { id: string; name?: string }[]).filter((c) => (c.name ?? '').startsWith('Stalwart Calendar'))
   if (!stalwart.length) return false
   await jmapCall([['Calendar/set', { accountId, update: Object.fromEntries(stalwart.map((c) => [c.id, { name: 'Calendar' }])) }, 's']], [CORE, CAL])
   return true

@@ -199,10 +199,17 @@ def cmd_cleanup(api, people):
         print(f"FIX  {n}: {json.dumps(bad)[:200]}" if bad else f"OK   {n}: '{FOLDER}' folder and its test emails removed")
 
 
+def cmd_calendars(api, people):
+    for n, acc in accounts(api, people).items():
+        res = api.call([CORE, "urn:ietf:params:jmap:calendars"], [["Calendar/get", {"accountId": acc, "ids": None, "properties": ["name", "isDefault"]}, "c"]])
+        cals = res[0][1]["list"]
+        print(f"  {n}: " + (", ".join(f"'{c.get('name')}'{' (default)' if c.get('isDefault') else ''}" for c in cals) or "no calendars"))
+
+
 def main():
     env = read_env()
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("cmd", choices=["status", "on", "off", "event", "headers", "cleanup", "real-off"])
+    p.add_argument("cmd", choices=["status", "on", "off", "event", "headers", "cleanup", "real-off", "calendars"])
     p.add_argument("--title", default="")
     p.add_argument("--people", default="ani,budi", help="mailbox names, comma separated (default: ani,budi)")
     p.add_argument("--domain", default=env.get("MAIL_DOMAIN") or env.get("DOMAIN") or "company.test")
@@ -219,6 +226,8 @@ def main():
         cmd_on(api, people, a.domain)
     elif a.cmd == "real-off":  # the real rule from admin-api (comes back after an admin-api restart)
         cmd_off(api, people, "office-calendar-mail-v1")
+    elif a.cmd == "calendars":
+        cmd_calendars(api, people)
     elif a.cmd == "cleanup":
         cmd_cleanup(api, people)
     elif a.cmd == "headers":
