@@ -3,6 +3,7 @@ import { useAuth } from 'react-oidc-context'
 import { Navigate, Route, Routes, useLocation } from 'react-router'
 import { BRAND } from './config'
 import RecoveryPrompt from './components/RecoveryPrompt'
+import Reminders from './components/calendar/Reminders'
 import { ConfirmProvider } from './hooks/useConfirm'
 import { NoticeProvider } from './hooks/useNotice'
 import AccountSecurityPage from './pages/AccountSecurityPage'
@@ -13,6 +14,8 @@ import AdminBackupsPage from './pages/AdminBackupsPage'
 import AdminQuarantinePage from './pages/AdminQuarantinePage'
 import AdminSharedPage from './pages/AdminSharedPage'
 import AdminStaffPage from './pages/AdminStaffPage'
+import AdminHolidaysPage from './pages/AdminHolidaysPage'
+import CalendarPage from './pages/CalendarPage'
 import ComposePage from './pages/ComposePage'
 import MailPage from './pages/MailPage'
 import SearchPage from './pages/SearchPage'
@@ -31,6 +34,8 @@ function BrandScreen({ children }: { children: ReactNode }) {
   )
 }
 
+export const RETURN_KEY = 'login.return-to' // read back in auth/oidc.ts after the login
+
 // Pages that work without signing in (the person can't sign in: forgot password)
 const PUBLIC = ['/forgot-password', '/reset-password']
 
@@ -42,9 +47,19 @@ export default function App() {
 
   // Go straight to the login page (no extra "Sign in" click)
   useEffect(() => {
-    if (needsLogin) auth.signinRedirect()
+    if (!needsLogin) return
+    // remember where the person was going (e.g. a meeting link in an email), to return there after login;
+    // kept in this tab's storage too, in case the login answer comes back without it
+    const returnTo = window.location.pathname + window.location.search
+    try {
+      if (returnTo !== '/') sessionStorage.setItem(RETURN_KEY, returnTo)
+    } catch {
+      /* private mode */
+    }
+    auth.signinRedirect({ state: { returnTo } })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [needsLogin])
+
 
   if (isPublic) {
     return (
@@ -85,6 +100,8 @@ export default function App() {
         <Route path="/search" element={<SearchPage />} />
         <Route path="/search/:emailId" element={<SearchPage />} />
         <Route path="/compose" element={<ComposePage />} />
+        <Route path="/calendar" element={<CalendarPage />} />
+        <Route path="/admin/holidays" element={<AdminHolidaysPage />} />
         <Route path="/admin/staff" element={<AdminStaffPage />} />
         <Route path="/admin/shared" element={<AdminSharedPage />} />
         <Route path="/admin/quarantine" element={<AdminQuarantinePage />} />
@@ -96,6 +113,7 @@ export default function App() {
         <Route path="*" element={<Navigate to="/mail/inbox" replace />} />
       </Routes>
       <RecoveryPrompt />
+      <Reminders />
       </ConfirmProvider>
     </NoticeProvider>
   )

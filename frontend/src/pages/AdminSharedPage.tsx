@@ -7,6 +7,7 @@ import AppLayout from '../components/AppLayout'
 import Avatar from '../components/Avatar'
 import Dialog from '../components/Dialog'
 import Menu, { type MenuItem } from '../components/Menu'
+import Switch from '../components/Switch'
 import { OWN_DOMAIN } from '../config'
 import { useConfirm } from '../hooks/useConfirm'
 import { useNotice } from '../hooks/useNotice'
@@ -63,7 +64,7 @@ export default function AdminSharedPage() {
   const [creating, setCreating] = useState(false)
 
   const tabClass = (t: string) =>
-    `flex items-center gap-2 rounded-full px-4 py-2 font-medium transition-colors ${tab === t ? 'bg-brand-100 text-brand-900' : 'text-gray-600 hover:bg-gray-100'}`
+    `flex items-center justify-center gap-2 whitespace-nowrap rounded-full px-3 py-2 text-sm font-medium transition-colors sm:px-4 sm:text-base ${tab === t ? 'bg-brand-100 text-brand-900' : 'text-gray-600 hover:bg-gray-100'}`
 
   return (
     <AppLayout>
@@ -74,7 +75,7 @@ export default function AdminSharedPage() {
             <h1 className="text-xl font-semibold">Shared &amp; group accounts</h1>
             {canEdit && (
               <button
-                className="ml-auto inline-flex items-center gap-2 rounded-full bg-brand-800 px-4 py-2.5 font-medium text-white hover:bg-brand-900"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-brand-800 px-4 py-2.5 sm:ml-auto sm:w-auto font-medium text-white hover:bg-brand-900"
                 onClick={() => setCreating(true)}
               >
                 <Plus size={18} /> {tab === 'shared' ? 'New shared account' : 'New group account'}
@@ -82,7 +83,7 @@ export default function AdminSharedPage() {
             )}
           </div>
 
-          <div className="mb-4 flex flex-wrap gap-2">
+          <div className="mb-4 grid grid-cols-2 gap-2 sm:flex">
             <button className={tabClass('shared')} onClick={() => setTab('shared')}>
               <Inbox size={16} /> Shared accounts
             </button>
@@ -113,6 +114,20 @@ function SharedAccounts({ canEdit, isSuper }: { canEdit: boolean; isSuper: boole
   const { notify, fail } = useNotice()
   const { run } = useAction([['admin', 'shared']])
   const { data = [], isLoading, error } = useQuery({ queryKey: ['admin', 'shared'], queryFn: () => adminApi.listShared(getToken()) })
+  // Team calendar per shared account: on unless an admin switched it off
+  const teamCal = useQuery({ queryKey: ['calendar', 'teams-off'], queryFn: () => adminApi.teamCalendarsOff(getToken()) })
+  const calOn = (m: SharedMailbox) => !(teamCal.data?.off ?? []).includes(m.name.toLowerCase())
+  const { run: runCal } = useAction([['calendar', 'teams-off']])
+  async function switchCalendar(m: SharedMailbox, on: boolean) {
+    const ok = await confirm({
+      title: on ? `Team calendar on for ${m.email}?` : `Team calendar off for ${m.email}?`,
+      message: on
+        ? 'Members see the team calendar again, with every event in it.'
+        : 'Members no longer see this team calendar in the Calendar page. Its events are kept (not deleted) and come back when you switch it on again.',
+      confirmText: on ? 'Switch on' : 'Switch off',
+    })
+    if (ok) await runCal(() => adminApi.setTeamCalendar(getToken(), m.name, on), `Team calendar ${on ? 'on' : 'off'} for ${m.email}`)
+  }
   const [members, setMembers] = useState<string | null>(null)
   const [sizing, setSizing] = useState<string | null>(null)
   const [editing, setEditing] = useState<SharedMailbox | null>(null)
@@ -176,6 +191,11 @@ function SharedAccounts({ canEdit, isSuper }: { canEdit: boolean; isSuper: boole
                   {m.members.length} member(s){m.description ? ` · ${m.description}` : ''}
                 </div>
               </div>
+              {canEdit ? (
+                <div className="sm:order-last">
+                  <Menu trigger={<MoreVertical size={18} />} title="Actions" items={menuFor(m)} />
+                </div>
+              ) : null}
               <div className="order-last w-full sm:order-none sm:w-48">
                 <div className="mb-1 flex justify-between text-xs text-gray-500">
                   <span>Storage</span>
@@ -185,11 +205,14 @@ function SharedAccounts({ canEdit, isSuper }: { canEdit: boolean; isSuper: boole
                   <div className={`h-full rounded-full ${pct >= 90 ? 'bg-red-500' : pct >= 80 ? 'bg-amber-500' : 'bg-brand-600'}`} style={{ width: `${pct}%` }} />
                 </div>
               </div>
-              <div className="flex items-center gap-1">
-                <button className={outlineBtn} onClick={() => setMembers(m.name)}>
+              <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-2 sm:w-auto sm:flex-nowrap sm:gap-3">
+                <label className="flex items-center gap-2 whitespace-nowrap py-1 text-sm text-gray-600" title="Members share a calendar in the Calendar page">
+                  <Switch checked={calOn(m)} disabled={!canEdit || teamCal.isLoading} onChange={(on) => void switchCalendar(m, on)} label={`Team calendar for ${m.email}`} />
+                  Team calendar
+                </label>
+                <button className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-sm text-brand-800 ring-1 ring-brand-200 hover:bg-brand-50 sm:gap-2 sm:px-4 sm:py-2 sm:text-base" onClick={() => setMembers(m.name)}>
                   <UsersRound size={16} /> Members
                 </button>
-                {canEdit ? <Menu trigger={<MoreVertical size={18} />} title="Actions" items={menuFor(m)} /> : null}
               </div>
             </div>
           )

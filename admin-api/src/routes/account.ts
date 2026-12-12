@@ -4,6 +4,7 @@ import { audit } from '../audit.js'
 import type { Admin } from '../auth.js'
 import { cfg } from '../config.js'
 import { createAppPassword, destroyAppPasswords, listAppPasswords, MAX_APP_PASSWORDS, userAccountId } from '../stalwart.js'
+import { isZone, setZone, zoneOf } from '../calendar/store.js'
 import { allow, checkCode, dropCode, EMAIL, mask, newCode, recoveryOf, sendSystemMail, setRecoveryEmail, userById } from '../security.js'
 
 // Settings › Account security, for every signed-in person (their own account only):
@@ -14,6 +15,8 @@ import { allow, checkCode, dropCode, EMAIL, mask, newCode, recoveryOf, sendSyste
 //   GET    /account/app-passwords           -> list + setup info (server, ports, username)
 //   POST   /account/app-passwords { name }  -> new app password, the secret is shown once
 //   DELETE /account/app-passwords/:id       -> removed
+//   GET    /account/settings                -> { timeZone } (calendar)
+//   PUT    /account/time-zone { timeZone }  -> my calendar time zone
 export const account = Router()
 const me = (res: { locals: Record<string, unknown> }) => res.locals.admin as Admin
 
@@ -101,5 +104,17 @@ account.delete('/app-passwords/:id', async (req, res) => {
   if (!found) return res.status(404).json({ error: 'That app password is already gone.' })
   await destroyAppPasswords(box, [found.id])
   await audit(me(res), 'account.appPassword.remove', me(res).email, 'ok', `Removed app password "${found.description}"`)
+  res.json({ ok: true })
+})
+
+// ---------------------------------------------------------------- calendar settings
+account.get('/settings', async (_req, res) => {
+  res.json({ timeZone: await zoneOf(me(res).id) })
+})
+
+account.put('/time-zone', async (req, res) => {
+  const zone = (req.body ?? {}).timeZone
+  if (!isZone(zone)) return res.status(400).json({ error: 'Unknown time zone.' })
+  await setZone(me(res).id, zone)
   res.json({ ok: true })
 })

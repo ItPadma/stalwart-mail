@@ -14,6 +14,7 @@ export type StaffMember = {
   mailbox: { id: string; quotaBytes: number | null; usedBytes: number } | null
   locked?: boolean // too many wrong passwords: sign-in blocked for a while
   recoveryEmail?: string | null // personal address for "Forgot password"
+  timeZone?: string // calendar time zone (WIB when not set)
 }
 
 // One role per person (Keycloak realm role; staff = none)
@@ -22,7 +23,7 @@ export const ROLE_LABEL: Record<StaffRole, string> = { staff: 'Staff', helpdesk:
 export const ROLE_LEVEL: Record<StaffRole, number> = { staff: 0, helpdesk: 1, monitoring: 1, auditor: 1, admin: 2, 'super-admin': 3 }
 // Roles someone at `myLevel` may give (below their level; a super admin also super admin)
 export const givableRoles = (myLevel: number) => (Object.keys(ROLE_LEVEL) as StaffRole[]).filter((r) => ROLE_LEVEL[r] < myLevel || (myLevel === 3 && r === 'super-admin'))
-export type NewStaff = { firstName: string; lastName: string; username?: string; quotaGB: number; role?: StaffRole }
+export type NewStaff = { firstName: string; lastName: string; username?: string; quotaGB: number; role?: StaffRole; timeZone?: string }
 export type CreatedStaff = { username: string; email: string; temporaryPassword: string }
 
 export type QuarantineReason = { type: 'virus' | 'fileType' | 'encrypted' | 'unscannable'; detail: string }
@@ -154,6 +155,8 @@ export type SharedMailbox = {
   linked: boolean
   members: Member[]
 }
+// Admin › Holidays
+export type HolidayItem = { id: string; date: string; name: string; kind: 'national' | 'cuti'; follow: boolean; everyone: boolean; teams: string[]; people: string[]; moves?: boolean }
 export type TeamList = { id: string; name: string; email: string; description: string; recipients: string[]; everyone: boolean; senders: string[] }
 
 // ---------------------------------------------------------------- Admin › Archive
@@ -365,6 +368,17 @@ export const adminApi = {
     request<{ ok: true }>(token, `/shared/lists/${id}/senders`, { method: 'PUT', body: JSON.stringify({ emails }) }),
   setQuota: (token: string, id: string, quotaGB: number) =>
     request<{ ok: true }>(token, `/staff/${id}/quota`, { method: 'PATCH', body: JSON.stringify({ quotaGB }) }),
+  // Calendar
+  setStaffTimeZone: (token: string, id: string, timeZone: string) =>
+    request<{ ok: true }>(token, `/staff/${id}/time-zone`, { method: 'PUT', body: JSON.stringify({ timeZone }) }),
+  organisedMeetings: (token: string, id: string) =>
+    request<{ count: number; items: { title: string; start: string; repeats: boolean }[]; error?: string }>(token, `/staff/${id}/organised-meetings`),
+  holidays: (token: string, year: number) => request<{ year: string; items: HolidayItem[]; years: string[] }>(token, `/calendar/admin/holidays?year=${year}`),
+  saveHolidays: (token: string, year: number, items: HolidayItem[]) =>
+    request<{ ok: true }>(token, `/calendar/admin/holidays/${year}`, { method: 'PUT', body: JSON.stringify({ items }) }),
+  teamCalendarsOff: (token: string) => request<{ off: string[] }>(token, '/calendar/teams'),
+  setTeamCalendar: (token: string, name: string, enabled: boolean) =>
+    request<{ ok: true }>(token, `/calendar/admin/teams/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
 }
 
 

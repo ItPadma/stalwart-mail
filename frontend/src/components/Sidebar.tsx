@@ -1,4 +1,4 @@
-import { Activity, Archive, Cloud, DatabaseBackup, FileClock, FileText, Folder, Inbox, Pencil, Send, ShieldAlert, Trash2, User, Users, UsersRound, type LucideIcon } from 'lucide-react'
+import { Activity, Archive, CalendarDays, CalendarHeart, Cloud, DatabaseBackup, FileClock, FileText, Folder, Inbox, Pencil, Send, ShieldAlert, Trash2, User, Users, UsersRound, type LucideIcon } from 'lucide-react'
 import { NavLink, useNavigate } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useAuth } from 'react-oidc-context'
@@ -37,7 +37,12 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       >
         <Pencil size={16} /> New email
       </button>
-      {mailboxes.map((m) => (
+      <NavLink to="/calendar" onClick={onNavigate} className={linkClass}>
+        <CalendarDays size={18} className="shrink-0" />
+        <span className="flex-1 truncate">Calendar</span>
+      </NavLink>
+      <div className="my-2 border-t border-gray-200" />
+      {mailboxes.filter(shown).map((m) => (
         <FolderLink key={m.id} mailbox={m} to={`/mail/${folderSlug(m)}`} onNavigate={onNavigate} />
       ))}
 
@@ -62,6 +67,10 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             <ShieldAlert size={18} className="mt-0.5 shrink-0" />
             <span className="flex-1 leading-snug">Quarantine</span>
             <QuarantineBadge />
+          </NavLink>
+          <NavLink to="/admin/holidays" onClick={onNavigate} className={wrapLinkClass}>
+            <CalendarHeart size={18} className="mt-0.5 shrink-0" />
+            <span className="flex-1 leading-snug">Holidays</span>
           </NavLink>
           {canSeeBackups && (
             <NavLink to="/admin/backups" onClick={onNavigate} className={wrapLinkClass}>
@@ -126,6 +135,9 @@ function FolderLink({ mailbox: m, to, onNavigate }: { mailbox: Mailbox; to: stri
   )
 }
 
+// "Calendar updates": where Stalwart's own calendar emails wait until admin-api deletes them (not for people)
+const shown = (m: Mailbox) => m.name !== 'Calendar updates'
+
 // One shared mailbox: its name, a "write as" button and its folders
 function SharedSection({ account, onNavigate }: { account: { id: string; name: string }; onNavigate?: () => void }) {
   const { data: boxes = [], isError } = useMailboxes(account.id)
@@ -145,7 +157,7 @@ function SharedSection({ account, onNavigate }: { account: { id: string; name: s
       >
         <Pencil size={16} /> New email
       </button>
-      {boxes.map((m) => (
+      {boxes.filter(shown).map((m) => (
         <FolderLink key={m.id} mailbox={m} to={`/shared/${account.id}/${folderSlug(m)}`} onNavigate={onNavigate} />
       ))}
     </div>

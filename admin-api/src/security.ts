@@ -58,7 +58,10 @@ async function systemAccountId() {
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 // Plain text + an HTML copy, so links can be clicked (http(s) links in the text become <a>)
-export async function sendSystemMail(to: string, subject: string, body: string) {
+// Header text with non-ASCII letters (e.g. an event title) in RFC 2047 form
+const header = (v: string) => (/^[\x20-\x7e]*$/.test(v) ? v : `=?UTF-8?B?${Buffer.from(v, 'utf8').toString('base64')}?=`)
+
+export async function sendSystemMail(to: string, subject: string, body: string, fromName = 'Mail system') {
   const account = await systemAccountId()
   const footer = 'Sent automatically by the mail system. Please do not reply.'
   const text = `${body}\n\n-- \n${footer}\n`
@@ -71,9 +74,9 @@ export async function sendSystemMail(to: string, subject: string, body: string) 
     `<p style="color:#6b7280;font-size:12px">-- <br>${footer}</p></body></html>`
   const boundary = `b-${randomUUID()}`
   const raw = [
-    `From: Mail system <${cfg.systemSender}>`,
+    `From: ${header(fromName)} <${cfg.systemSender}>`,
     `To: <${to}>`,
-    `Subject: ${subject}`,
+    `Subject: ${header(subject)}`,
     `Date: ${new Date().toUTCString().replace('GMT', '+0000')}`,
     `Message-ID: <${randomUUID()}@${cfg.mailDomain}>`,
     'Auto-Submitted: auto-generated',

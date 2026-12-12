@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, Check, CheckCircle2, Copy, Download, HardDrive, KeyRound, LockOpen, LogOut, Mail, MoreVertical, RotateCcw, Search, ShieldCheck, Smartphone, UserPlus, Users } from 'lucide-react'
+import { AlertTriangle, Ban, Check, CheckCircle2, Copy, Download, Globe, HardDrive, KeyRound, LockOpen, LogOut, Mail, MoreVertical, RotateCcw, Search, ShieldCheck, Smartphone, UserPlus, Users } from 'lucide-react'
 import { useRef, useState, type FormEvent } from 'react'
 import { useAuth } from 'react-oidc-context'
 import { adminApi, givableRoles, ROLE_LABEL, type AppPassword, type CreatedStaff, type StaffMember, type StaffRole } from '../api/admin'
@@ -12,6 +12,7 @@ import { useConfirm } from '../hooks/useConfirm'
 import { useNotice } from '../hooks/useNotice'
 import { useRoles } from '../hooks/useRoles'
 import { MB } from '../utils/format'
+import { DEFAULT_ZONE, zoneLabel, zoneList, zoneShort } from '../utils/calendarTime'
 
 const GB = 1024 * MB
 const gb = (bytes: number) => (bytes / GB).toFixed(bytes >= 10 * GB ? 0 : 1)
@@ -63,6 +64,7 @@ export default function AdminStaffPage() {
   const [recovery, setRecovery] = useState<{ person: StaffMember; email: string } | null>(null)
   const [apps, setApps] = useState<StaffMember | null>(null)
   const [roleFor, setRoleFor] = useState<StaffMember | null>(null)
+  const [zoneFor, setZoneFor] = useState<{ person: StaffMember; zone: string } | null>(null)
 
   const { data: staff = [], isLoading, error } = useQuery({
     queryKey: ['admin', 'staff', query],
@@ -130,6 +132,7 @@ export default function AdminStaffPage() {
     if (p.status !== 'left' && givableRoles(myLevel).length) items.push({ label: 'Change role', icon: <ShieldCheck size={18} />, onClick: () => setRoleFor(p) })
     if (p.status !== 'left' && p.mailbox) items.push({ label: 'App passwords', icon: <Smartphone size={18} />, onClick: () => setApps(p) })
     if (isAdmin && p.status !== 'left') items.push({ label: 'Recovery email', icon: <Mail size={18} />, onClick: () => setRecovery({ person: p, email: p.recoveryEmail ?? '' }) })
+    if (isAdmin && p.status !== 'left') items.push({ label: 'Time zone', icon: <Globe size={18} />, onClick: () => setZoneFor({ person: p, zone: p.timeZone ?? DEFAULT_ZONE }) })
     if (isAdmin && p.mailbox && p.status === 'active') items.push({ label: 'Change mailbox size', icon: <HardDrive size={18} />, onClick: () => setPending({ kind: 'quota', person: p }) })
     if (isAdmin && p.status === 'active') items.push({ label: 'Suspend', icon: <Ban size={18} />, onClick: () => setPending({ kind: 'disable', person: p }) })
     if (isAdmin && p.status === 'disabled') items.push({ label: 'Unsuspend', icon: <CheckCircle2 size={18} />, onClick: () => setPending({ kind: 'enable', person: p }) })
@@ -196,6 +199,7 @@ export default function AdminStaffPage() {
                     {p.status !== 'left' && (
                       <div className="truncate text-xs text-gray-400" title="Personal address for Forgot password">
                         {p.recoveryEmail ? `Recovery: ${p.recoveryEmail}` : 'No recovery email'}
+                        {p.timeZone && p.timeZone !== DEFAULT_ZONE ? ` · Time zone ${zoneShort(p.timeZone)}` : ''}
                       </div>
                     )}
                   </div>
@@ -267,6 +271,36 @@ export default function AdminStaffPage() {
         )}
       </Dialog>
 
+      {/* Calendar time zone */}
+      <Dialog open={!!zoneFor} title="Time zone" onClose={() => setZoneFor(null)}>
+        {zoneFor && (
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void run(() => adminApi.setStaffTimeZone(token.current, zoneFor.person.id, zoneFor.zone), `${fullName(zoneFor.person)}: time zone ${zoneShort(zoneFor.zone)}`).then((ok) => ok && setZoneFor(null))
+            }}
+          >
+            <p className="text-sm text-gray-600">The calendar of {fullName(zoneFor.person)} shows times in this zone. They can change it themselves in the calendar too.</p>
+            <select className="w-full rounded-xl bg-gray-50 px-3 py-2.5 ring-1 ring-gray-200" value={zoneFor.zone} onChange={(e) => setZoneFor({ ...zoneFor, zone: e.target.value })}>
+              {zoneList().map((z) => (
+                <option key={z} value={z}>
+                  {zoneLabel(z)}
+                </option>
+              ))}
+            </select>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="rounded-full px-4 py-2.5 text-gray-700 hover:bg-gray-100" onClick={() => setZoneFor(null)}>
+                Cancel
+              </button>
+              <button disabled={busy} className="rounded-full bg-brand-800 px-5 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-40">
+                Save
+              </button>
+            </div>
+          </form>
+        )}
+      </Dialog>
+
       {/* App passwords (helpdesk and up): see them, remove all for a lost phone */}
       <AppPasswordsDialog person={apps} onClose={() => setApps(null)} getToken={() => token.current} />
 
@@ -293,6 +327,7 @@ export default function AdminStaffPage() {
           <ConfirmBody
             pending={pending}
             busy={busy}
+            getToken={() => token.current}
             onCancel={() => setPending(null)}
             onConfirm={() => {
               const p = pending.person
@@ -333,8 +368,10 @@ export default function AdminStaffPage() {
   )
 }
 
-function ConfirmBody({ pending, busy, onCancel, onConfirm }: { pending: Exclude<Pending, null>; busy: boolean; onCancel: () => void; onConfirm: () => void }) {
+function ConfirmBody({ pending, busy, getToken, onCancel, onConfirm }: { pending: Exclude<Pending, null>; busy: boolean; getToken: () => string; onCancel: () => void; onConfirm: () => void }) {
   const p = pending.person
+  // Before Deactivate: meetings this person organises can no longer be changed or cancelled afterwards
+  const meetings = useQuery({ queryKey: ['admin', 'staff', 'meetings', p.id], queryFn: () => adminApi.organisedMeetings(getToken(), p.id), enabled: pending.kind === 'leaver' })
   const danger = pending.kind === 'leaver' || pending.kind === 'disable'
   const text = {
     reset: `${p.email} gets a new temporary password (shown once) and is signed out everywhere. They must change it at the next sign-in.`,
@@ -349,6 +386,26 @@ function ConfirmBody({ pending, busy, onCancel, onConfirm }: { pending: Exclude<
   return (
     <div className="space-y-4">
       <p className="text-gray-700">{text}</p>
+      {pending.kind === 'leaver' && meetings.isLoading && <div className="h-10 animate-pulse rounded-xl bg-gray-100" />}
+      {pending.kind === 'leaver' && !!meetings.data?.count && (
+        <div className="flex gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+          <AlertTriangle size={18} className="mt-0.5 shrink-0" />
+          <div>
+            <b>
+              {p.email} organises {meetings.data.count} upcoming meeting{meetings.data.count === 1 ? '' : 's'}.
+            </b>{' '}
+            After deactivating, nobody can change or cancel them and guests get no updates. Ask them (or a colleague) to cancel and re-send them first.
+            <ul className="mt-1 list-disc pl-5">
+              {meetings.data.items.map((m, i) => (
+                <li key={i}>
+                  {m.title} · {m.start.slice(0, 10)} {m.start.slice(11, 16)}
+                  {m.repeats ? ' (repeats)' : ''}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
       <div className="flex justify-end gap-2">
         <button disabled={busy} className="rounded-full px-4 py-2.5 text-gray-700 hover:bg-gray-100" onClick={onCancel}>
           Cancel
@@ -443,6 +500,7 @@ function AddStaffDialog({ open, onClose, getToken, myLevel }: { open: boolean; o
   const [username, setUsername] = useState('')
   const [quotaGB, setQuotaGB] = useState(2)
   const [role, setRole] = useState<StaffRole>('staff')
+  const [timeZone, setTimeZone] = useState(DEFAULT_ZONE)
   const [superOk, setSuperOk] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -457,6 +515,7 @@ function AddStaffDialog({ open, onClose, getToken, myLevel }: { open: boolean; o
       setUsername('')
       setQuotaGB(2)
       setRole('staff')
+      setTimeZone(DEFAULT_ZONE)
       setSuperOk(false)
       setError('')
       setCreated(null)
@@ -468,7 +527,7 @@ function AddStaffDialog({ open, onClose, getToken, myLevel }: { open: boolean; o
     setError('')
     setBusy(true)
     try {
-      const result = await adminApi.createStaff(getToken(), { firstName, lastName, username: username.trim() || undefined, quotaGB, role })
+      const result = await adminApi.createStaff(getToken(), { firstName, lastName, username: username.trim() || undefined, quotaGB, role, timeZone })
       setCreated(result)
       qc.invalidateQueries({ queryKey: ['admin', 'staff'] })
       notify(`${result.email} created`)
@@ -526,6 +585,16 @@ function AddStaffDialog({ open, onClose, getToken, myLevel }: { open: boolean; o
             </select>
           </label>
           {role === 'super-admin' && <SuperAdminWarning checked={superOk} onChange={setSuperOk} />}
+          <label className="flex items-center justify-between gap-3">
+            <span className="text-gray-700">Time zone</span>
+            <select className="max-w-56 rounded-xl bg-gray-50 px-3 py-2 ring-1 ring-gray-200" value={timeZone} onChange={(e) => setTimeZone(e.target.value)}>
+              {zoneList().map((z) => (
+                <option key={z} value={z}>
+                  {zoneLabel(z)}
+                </option>
+              ))}
+            </select>
+          </label>
           {error && <p className="rounded-xl bg-red-50 p-3 text-red-800">{error}</p>}
           <button disabled={busy || (role === 'super-admin' && !superOk)} className="w-full rounded-full bg-brand-800 px-4 py-2.5 font-medium text-white hover:bg-brand-900 disabled:opacity-50">
             {busy ? 'Creating…' : 'Create staff'}

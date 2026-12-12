@@ -16,7 +16,10 @@ import { password } from './routes/password.js'
 import { account } from './routes/account.js'
 import { archive, downloadArchiveExport } from './routes/archive.js'
 import { officebox } from './routes/officebox.js'
+import { calendar } from './routes/calendar.js'
 import { startArchiveScheduler } from './archive/engine.js'
+import { startCalendarReminders } from './calendar/reminders.js'
+import { startCalendarSetup } from './calendar/invites.js'
 
 const app = express()
 app.disable('x-powered-by')
@@ -53,6 +56,7 @@ api.use('/backups', backups)
 api.use('/audit', auditLog)
 api.use('/monitoring', monitoring)
 api.use('/archive', archive)
+api.use('/calendar', calendar) // any signed-in person (holidays, team switches); admin parts check roles
 app.use('/admin-api', api)
 
 // Errors: log the details, send a short message
@@ -73,5 +77,10 @@ startMonitor()
 
 // Archive: nightly run at "Archive runs at" (Admin › Archive), never together with a backup
 void startArchiveScheduler().catch((e) => console.error('archive scheduler:', e))
+
+// Calendar email reminders (our own design; Stalwart's are off)
+startCalendarReminders()
+// Calendar: mail rule that drops Stalwart's staff-to-staff calendar emails, and "Calendar" instead of "Stalwart Calendar"
+startCalendarSetup()
 
 app.listen(cfg.port, () => console.log(`admin-api listening on :${cfg.port}`))

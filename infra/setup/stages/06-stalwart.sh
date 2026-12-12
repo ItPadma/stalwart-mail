@@ -18,6 +18,10 @@ if ! stalwart_py "${RECOVERY[@]}" apply --domain "$DOMAIN" ${1:+"$1"} > /tmp/sta
 sed 's/^/  /' /tmp/stalwart-apply.log
 [ "${1:-}" = "--dry-run" ] && { note "dry run: nothing changed"; exit 0; }
 
+step "Calendar (RSVP page on mail.$DOMAIN, invitations into the calendar, Stalwart reminder emails off)"
+if ! stalwart_py "${RECOVERY[@]}" calendar --domain "$DOMAIN" > /tmp/stalwart-calendar.log 2>&1; then FIXES=$((${FIXES:-0}+1)); fi
+sed 's/^/  /' /tmp/stalwart-calendar.log
+
 step "Checks"
 BAD="$(stalwart_py "${RECOVERY[@]}" show SpamFileExtension | python3 -c 'import sys,json; print(" ".join(sorted(str(x.get("extension")) for x in json.load(sys.stdin) if x.get("isBad"))))' || true)"
 for e in xlsm docm pptm wsf img vhd one; do

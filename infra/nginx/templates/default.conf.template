@@ -14,6 +14,7 @@ real_ip_header CF-Connecting-IP;
 
 limit_req_zone $binary_remote_addr zone=kc_login:10m    rate=60r/m;
 limit_req_zone $binary_remote_addr zone=pw_public:10m   rate=10r/m;
+limit_req_zone $binary_remote_addr zone=rsvp:10m        rate=30r/m;
 limit_req_status 429;
 
 ssl_certificate     /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
@@ -51,6 +52,21 @@ server {
     location /admin-api/ {
         proxy_pass $adminapi;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    # Calendar: outside guests answer invitations here (Accept / Decline links in the invitation email).
+    # The page and its form post are public on purpose; the link itself carries a signed token.
+    location ~ ^/(calendar/rsvp|api/calendar/rsvp) {
+        limit_req zone=rsvp burst=20 nodelay;
+        proxy_pass $stalwart;
+        proxy_ssl_server_name on;
+        proxy_ssl_name mx.${DOMAIN};
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_http_version 1.1;
+        proxy_set_header Host mx.${DOMAIN};
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
     }
@@ -136,6 +152,21 @@ server {
     client_max_body_size 50m;
 
     set $stalwart https://stalwart:443;
+
+    # RSVP links that still point to mx. (Stalwart's default) work for everyone, not only allowed IPs
+    location ~ ^/(calendar/rsvp|api/calendar/rsvp) {
+        allow all;
+        limit_req zone=rsvp burst=20 nodelay;
+        proxy_pass $stalwart;
+        proxy_ssl_server_name on;
+        proxy_ssl_name mx.${DOMAIN};
+        proxy_ssl_verify off;
+        proxy_http_version 1.1;
+        proxy_set_header Host mx.${DOMAIN};
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
     location / {
         proxy_pass $stalwart;
         proxy_ssl_server_name on;

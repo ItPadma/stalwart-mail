@@ -1,4 +1,5 @@
-import { AlertTriangle, Download, Paperclip, ShieldAlert, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, CalendarDays, Download, Paperclip, ShieldAlert, ShieldCheck } from 'lucide-react'
+import { Link } from 'react-router'
 import { useEffect, useMemo, useState } from 'react'
 import { OWN_DOMAIN, TEXT } from '../config'
 import { useEmail, useMarkSeen } from '../hooks/useMail'
@@ -82,8 +83,12 @@ export default function MessageView({ id, mailbox, backTo, backLabel }: Props) {
   if (!email) return <p className="text-gray-500">This email no longer exists.</p>
 
   const external = (email.from ?? []).some((a) => !a.email.toLowerCase().endsWith('@' + OWN_DOMAIN))
-  const files = (email.attachments ?? []).filter((a) => !isInlineImage(a))
+  // The nameless text/calendar part of an invitation is the invite itself (shown as the banner), not a file: hide it; event.ics stays
+  const calendarPart = (a: { type: string; name?: string | null }) => !a.name && a.type.toLowerCase().startsWith('text/calendar')
+  const files = (email.attachments ?? []).filter((a) => !isInlineImage(a) && !calendarPart(a))
   const sender = email.from?.[0]
+  // Meeting invitation (.ics): it is also in the calendar, where it can be answered
+  const invite = (email.attachments ?? []).some((a) => a.type.toLowerCase().startsWith('text/calendar') || (a.name ?? '').toLowerCase().endsWith('.ics'))
 
   return (
     <div className="mx-auto max-w-4xl animate-slide-in-right pt-1 md:animate-fade-up">
@@ -108,6 +113,15 @@ export default function MessageView({ id, mailbox, backTo, backLabel }: Props) {
         </div>
       )}
 
+      {invite && !isSpam && (
+        <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl bg-brand-50 p-3 text-brand-900">
+          <CalendarDays size={18} className="shrink-0" />
+          <span className="flex-1">This is a meeting invitation. It is in your calendar, where you can accept or decline.</span>
+          <Link to="/calendar" className="rounded-full bg-white px-3 py-1.5 text-sm font-medium text-brand-800 ring-1 ring-brand-200 hover:bg-brand-50">
+            Open calendar
+          </Link>
+        </div>
+      )}
       <h1 className="mb-3 break-words text-xl font-semibold">{email.subject || '(no subject)'}</h1>
       <div className="mb-4 flex gap-3">
         <Avatar name={firstName(email.from)} />

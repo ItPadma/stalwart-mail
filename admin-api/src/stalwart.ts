@@ -480,3 +480,51 @@ export async function restoreEmail(accountId: string, raw: Buffer, receivedAt: s
   await mailCall([['Email/import', { accountId, emails: { e1: { blobId, mailboxIds: { [target]: true }, keywords: { $seen: true, $restored: true }, receivedAt } } }, 'i']])
   return found ? folderPath : 'Restored'
 }
+
+// ---------------------------------------------------------------- calendar (Staff › Deactivate warning)
+// Upcoming meetings (with guests) that this person organises, from their own calendar
+export async function organisedMeetings(accountId: string, email: string): Promise<{ title: string; start: string; repeats: boolean }[]> {
+  const using = ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:calendars']
+  const after = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
+  const res = await call(
+    [
+      // all events, then: upcoming ones, or repeating ones that may still run (the date filter only sees a series' first date)
+      ['CalendarEvent/query', { accountId, limit: 500 }, 'q'],
+      ['CalendarEvent/get', { accountId, '#ids': { resultOf: 'q', name: 'CalendarEvent/query', path: '/ids' } }, 'g'], // whole events (a properties list drops recurrenceRules)
+    ],
+    using,
+  )
+  const me = email.toLowerCase()
+  type P = { email?: string; calendarAddress?: string; roles?: Record<string, boolean> }
+  const mail = (p: P) => (p.email ?? p.calendarAddress?.replace(/^mailto:/i, '') ?? '').toLowerCase()
+  const today = after.slice(0, 10)
+  return ((res[1][1]?.list ?? []) as { title?: string; start: string; participants?: Record<string, P>; organizerCalendarAddress?: string; recurrenceRules?: { until?: string }[] }[])
+    .filter((e) => (e.recurrenceRules?.length ? !e.recurrenceRules[0].until || e.recurrenceRules[0].until.slice(0, 10) >= today : e.start.slice(0, 10) >= today))
+    .filter((e) => {
+      const people = Object.values(e.participants ?? {})
+      const owner = people.find((p) => p.roles?.owner)
+      const org = owner ? mail(owner) : (e.organizerCalendarAddress ?? '').replace(/^mailto:/i, '').toLowerCase()
+      return org === me && people.some((p) => !p.roles?.owner)
+    })
+    .map((e) => ({ title: e.title || '(no title)', start: e.start, repeats: !!e.recurrenceRules?.length }))
+    .sort((a, b) => a.start.localeCompare(b.start))
+}
+
+// Any JMAP methods on any account, e.g. Sieve or calendars (throws on an error or a refused change)
+export const jmapCall = (calls: Call[], using: string[]) => call(calls, using)
+
+// A small file (a Sieve script) for SieveScript/set
+export async function uploadText(accountId: string, text: string, type: string): Promise<string> {
+  const r = await fetch(`${cfg.stalwartUrl}/jmap/upload/${encodeURIComponent(accountId)}/`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${cfg.stalwartApiKey}`, 'Content-Type': type },
+    body: text,
+  })
+  if (!r.ok) throw new Error(`Stalwart upload: ${r.status} ${r.statusText}`)
+  return ((await r.json()) as { blobId: string }).blobId
+}
+
+// Calendar methods on any account (admin-api reminders); throws only on a whole-request failure
+export async function calendarCall(calls: Call[]) {
+  return call(calls, ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:calendars'])
+}
