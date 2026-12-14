@@ -1,0 +1,13 @@
+# Office mail: "Back up now" / "Full backup" in Admin > Backups start right away (not at the next 5-minute check).
+# admin-api writes __RUN_NOW__; this starts the normal backup run, which reads and removes it.
+# If the mail archive is busy at that moment, the request waits for the next timer check, as before.
+# Installed by infra/setup/stages/08-backup.sh (the path is filled in there).
+[Unit]
+Description=Office mail backup: start a requested backup right away
+
+[Path]
+PathChanged=__RUN_NOW__
+Unit=office-mail-backup.service
+
+[Install]
+WantedBy=multi-user.target

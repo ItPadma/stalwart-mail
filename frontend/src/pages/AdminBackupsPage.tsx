@@ -507,9 +507,12 @@ function FolderStatus({ check, path, office }: { check?: LocationCheck; path: st
         <Loader2 size={12} className="animate-spin" /> {office ? 'Checking the office box…' : 'Checking folder…'}
       </div>
     )
+  // found: its backup set is there. Not found yet = a new location (the set is made at the first backup)
   return check.ok ? (
     <div className="mt-1 inline-flex items-center gap-1 text-xs text-green-700">
       <CheckCircle2 size={12} /> {office ? 'Office box reachable' : 'Folder OK'}
+      {check.found === true && ' · backups found'}
+      {check.found === false && <span className="text-gray-500"> · no backup set yet (made at the first backup)</span>}
     </div>
   ) : (
     <div className="mt-1 flex items-start gap-1 text-xs text-red-700">
@@ -1105,21 +1108,16 @@ function HistoryCard({ history, hours, isSuper, locations }: { history: BackupRu
                 </span>
                 <span className="col-span-2 flex min-w-0 flex-wrap gap-1.5 sm:order-3 sm:flex-1">
                   {(r.results ?? []).map((x) => {
-                    // Per location: still saved there, removed there by its limit, or not decided yet
-                    const l = locations.find((y) => y.id === x.locationId)
+                    // Per location: saved there, or removed there later by its saved backups limit (folders only:
+                    // the office box cleans up itself and doesn't say which backups it removed)
                     const removed = x.ok && !!x.removed
-                    const pending = x.ok && !x.removed && !x.keptAs?.length
                     const title = x.archiveWarning
                       ? x.archiveWarning
                       : removed
                         ? `Removed from ${x.name} by its saved backups limit`
-                        : pending
-                          ? l?.type === 'office'
-                            ? `Saved on ${x.name}. The office box checks its limit itself at ${l.cleanupAt ?? '23:30'}.`
-                            : `Saved on ${x.name}. Checked by the limit at the next cleanup.`
-                          : x.ok
-                            ? `Saved on ${x.name}`
-                            : undefined
+                        : x.ok
+                          ? `Saved on ${x.name}`
+                          : x.error
                     return (
                       <span
                         key={x.locationId}
@@ -1127,7 +1125,6 @@ function HistoryCard({ history, hours, isSuper, locations }: { history: BackupRu
                         className={`rounded-full px-2 py-0.5 text-xs ${!x.ok ? 'bg-red-50 text-red-700' : x.archiveWarning ? 'bg-amber-50 text-amber-800' : removed ? 'bg-gray-100 text-gray-400 line-through' : 'bg-green-50 text-green-800'}`}
                       >
                         {!x.ok ? '✗' : x.archiveWarning ? '⚠' : removed ? '' : '✓'} {x.name}
-                        {pending && ' ⏳'}
                       </span>
                     )
                   })}

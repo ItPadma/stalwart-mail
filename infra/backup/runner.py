@@ -45,6 +45,7 @@ CLEANUP = BASE / "cleanup.json"                 # when each location last applie
 ARCHIVE_PATHS = BASE / "archive-paths.json"     # the archive folders, written by admin-api (Admin > Archive)
 ARCHIVE_RUNNING = BASE / "archive-running.json" # written every 30 s by the mail archive (admin-api) while it works
 BACKUP_WAITING = BASE / "backup-waiting.json"   # "a backup is due": the archive pauses, then this backup runs
+REPO_IDS = BASE / "repo-ids.json"               # the backup set (restic repo id) each location had at its first backup
 
 # 1 week: every periodic backup of the last 7 days (7 x 24 / 4 h = 42) + one daily backup for each of the last 7 days
 DEFAULT_KEEP = {"interval": 42, "daily": 7, "weekly": 0, "monthly": 0, "yearly": 0, "archive": 7, "manual": 3}
@@ -393,6 +394,41 @@ def is_office(loc):
     return loc.get("type") == "office"
 
 
+# Backup set lock. A location remembers the id of its backup set (restic repo). If that set is later missing, or a
+# different one is there, the backup FAILS instead of quietly starting a new set: the sign of a disk that isn't
+# mounted (backups would land on the system disk) or a replaced disk. Tested on the backup lab, Dec 2026.
+# A changed folder / address = a new set on purpose. A disk replaced on purpose (old set gone for good):
+# Runbook > Backups > "Replaced backup disk" removes the location's entry from repo-ids.json.
+def known_set(loc):
+    e = load_json(REPO_IDS, {}).get(loc["id"])
+    return e if e and e.get("path") == loc["path"] else None
+
+
+def remember_set(loc, set_id):
+    ids = load_json(REPO_IDS, {})
+    ids[loc["id"]] = {"id": set_id, "path": loc["path"], "at": dt.datetime.now().isoformat(timespec="seconds")}
+    save_json(REPO_IDS, ids)
+
+
+class SetProblem(RuntimeError):
+    def __init__(self, kind, msg):
+        super().__init__(msg)
+        self.kind = kind   # missing | different
+
+
+def missing_msg(loc, known):
+    if is_office(loc):
+        return ("Backups not found on the office box: its backup disk is probably not mounted. "
+                "Check the office box now. No backup was made there.")
+    return ("Backups not found in this folder: the disk is probably not mounted. "
+            "Check the server's backup disk now. No backup was made there.")
+
+
+def set_id_of(repo, env, log):
+    out = run(["restic", "-r", repo, "cat", "config"], log, env=env)
+    return json.loads(out)["id"]
+
+
 def office_login():
     """OFFICEBOX_USER / OFFICEBOX_PASSWORD from infra/.env (the office box's restic REST server login)."""
     e = env_file()
@@ -415,16 +451,22 @@ def repo_of(loc):
 
 
 def check_office(loc):
-    """Can the office box be reached, and does it accept our login? (no restic needed)"""
+    """Can the office box be reached, does it accept our login, and is our backup set there? (no restic needed)
+    found: the set exists. A set that existed before (known) but is gone now = failure (disk not mounted?)."""
     user, pw = office_login()
+    known = known_set(loc)
     req = urllib.request.Request(loc["path"].rstrip("/") + "/config", method="HEAD")
     req.add_header("Authorization", "Basic " + __import__("base64").b64encode(f"{user}:{pw}".encode()).decode())
     try:
         urllib.request.urlopen(req, timeout=8)
-        return {"ok": True}
+        return {"ok": True, "found": True}
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            return {"ok": True}   # reachable; the backup set is created at the first backup
+            if known:
+                return {"ok": False, "found": False, "setProblem": "missing", "error": missing_msg(loc, known)}
+            return {"ok": True, "found": False}   # reachable; the backup set is created at the first backup
+        if e.code == 500 and known:   # rest-server can't read its folder (e.g. the locked mount folder of a missing disk)
+            return {"ok": False, "found": False, "setProblem": "missing", "error": "The office box can't read its backup folder (error 500). " + missing_msg(loc, known)}
         if e.code in (401, 403):
             return {"ok": False, "error": "The office box refused the login (check OFFICEBOX_USER / OFFICEBOX_PASSWORD)"}
         return {"ok": False, "error": f"The office box answered with error {e.code}"}
@@ -475,19 +517,33 @@ def to_location(loc, reasons, kind, staging, env, log, sched):
     res = {"locationId": loc["id"], "name": loc["name"], "path": loc["path"], "ok": False}
     try:
         repo = repo_of(loc)
+        known = known_set(loc)
         if is_office(loc):
             c = check_office(loc)
             if not c["ok"]:
+                if c.get("setProblem"):
+                    raise SetProblem(c["setProblem"], c["error"])
                 raise RuntimeError(c["error"])
         else:
             if not Path(repo).parent.exists():
                 raise RuntimeError(f"Folder {Path(repo).parent} does not exist (disk not mounted?)")
+            if known and not (Path(repo) / "config").exists():
+                raise SetProblem("missing", missing_msg(loc, known))   # don't create a folder on the system disk either
             Path(repo).mkdir(exist_ok=True)
         try:
-            run(["restic", "-r", repo, "cat", "config"], log, env=env)
-        except RuntimeError:
+            set_id = set_id_of(repo, env, log)
+        except RuntimeError as e:
+            if known:
+                raise SetProblem("missing", f"{missing_msg(loc, known)} ({e})")
             log(f"no backup set at {repo} yet: creating it")
             run(["restic", "-r", repo, "init"], log, env=env)
+            set_id = set_id_of(repo, env, log)
+        if known and set_id != known["id"]:
+            raise SetProblem("different", f"A different backup set is at this location ({set_id[:8]}, expected {known['id'][:8]}): "
+                             f"is the wrong disk connected? Check the {'office box' if is_office(loc) else 'backup disk'} now. No backup was made there.")
+        if not known:
+            remember_set(loc, set_id)
+            log(f"{loc['name']}: backup set {set_id[:8]} remembered")
         mail = [r for r in reasons if r != "archive"]
         if mail:
             tags = [x for r in mail for x in ("--tag", r)]
@@ -519,7 +575,9 @@ def to_location(loc, reasons, kind, staging, env, log, sched):
                 pass
         res["ok"] = True
     except Exception as e:
-        res["error"] = str(e)[:300]
+        res["error"] = str(e)[:400]
+        if isinstance(e, SetProblem):
+            res["setProblem"] = e.kind
         log(f"!!! {loc['name']}: {e}")
     return res
 
@@ -538,6 +596,12 @@ def check_locations(s):
         repo = Path(os.path.expanduser(loc["path"]))
         r = {"path": loc["path"], "ok": False}
         try:
+            known = known_set(loc)
+            r["found"] = (repo / "config").exists()
+            if known and not r["found"]:
+                r.update(setProblem="missing", error=missing_msg(loc, known))
+                out[loc["id"]] = r
+                continue
             target = repo if repo.exists() else repo.parent
             if not target.is_dir():
                 raise FileNotFoundError

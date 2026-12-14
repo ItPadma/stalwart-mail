@@ -55,6 +55,7 @@ export type LocationResult = {
   removed?: boolean // deleted by the Saved backups limit
   archive?: { snapshot: string; bytesAdded: number; folders: string[] } // archive folders, with the Daily backup
   archiveWarning?: string // archive (partly) not included; the mail backup still counts
+  setProblem?: 'missing' | 'different' // its backup set is gone or replaced: nothing was backed up there
 }
 export type BackupRun = {
   id: string
@@ -104,7 +105,8 @@ export type BackupSettings = {
   composeProject?: string
 }
 // Admins get only the schedule; super admins get everything
-export type LocationCheck = { path: string; ok: boolean; error?: string }
+// found: its backup set is there; setProblem: a set it had before is gone (disk not mounted?)
+export type LocationCheck = { path: string; ok: boolean; error?: string; found?: boolean; setProblem?: 'missing' | 'different' }
 export type BackupInfo = {
   settings: (Partial<BackupSettings> & Pick<BackupSettings, 'schedule'>) | null
   status: { running?: BackupRun | null; history: BackupRun[] }

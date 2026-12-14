@@ -1,0 +1,12 @@
+{
+  "local": {
+    "id": "91dd2140717d6eaee4d63f147fb1ad615df9014b98fdde2363a26ed09264e5e3",
+    "path": "/home/asus/backups/restic-repo",
+    "at": "2026-12-14T15:20:06"
+  },
+  "loc-mxmpdhtv": {
+    "id": "5e4cdf59c048c71cddd225e14e4cd034c3323984987ce6d913595f5c39e87f64",
+    "path": "http://192.168.56.10:8000/email",
+    "at": "2026-12-14T15:20:12"
+  }
+}

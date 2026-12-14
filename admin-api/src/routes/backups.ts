@@ -27,6 +27,7 @@ export type LocationResult = {
   removed?: boolean // deleted by the Saved backups limit
   archive?: { snapshot: string; bytesAdded: number; folders: string[] } // the archive folders, with the Daily backup
   archiveWarning?: string // archive (partly) not included: the mail backup still counts
+  setProblem?: 'missing' | 'different' // the location's backup set is gone or replaced (runner.py: backup set lock)
 }
 export type BackupRun = {
   id: string
@@ -247,7 +248,7 @@ const forAdmin = (r: BackupRun): BackupRun => ({
   startedAt: r.startedAt,
   endedAt: r.endedAt,
   ok: r.ok,
-  results: r.results?.map((x) => ({ locationId: x.locationId, name: x.name, path: '', ok: x.ok, keptAs: x.keptAs, removed: x.removed, archiveWarning: x.archiveWarning })),
+  results: r.results?.map((x) => ({ locationId: x.locationId, name: x.name, path: '', ok: x.ok, keptAs: x.keptAs, removed: x.removed, archiveWarning: x.archiveWarning, setProblem: x.setProblem })),
 })
 
 // Label each backup with what the Saved backups limit keeps it as (from kept.json, written at each cleanup)

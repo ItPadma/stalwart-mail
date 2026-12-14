@@ -5,8 +5,9 @@ load_env
 USER_NAME="${SUDO_USER:-}"; [ -n "$USER_NAME" ] && [ "$USER_NAME" != root ] || die "run with sudo from your normal user"
 
 step "systemd timers"
-for u in office-mail-backup.service office-mail-backup.timer office-mail-backup-check.service office-mail-backup-check.path; do
+for u in office-mail-backup.service office-mail-backup.timer office-mail-backup-check.service office-mail-backup-check.path office-mail-backup-now.path; do
   sed -e "s|__USER__|$USER_NAME|" -e "s|__RUNNER__|$INFRA/backup/runner.py|" -e "s|__SETTINGS__|$INFRA/backup/settings.json|" \
+    -e "s|__RUN_NOW__|$INFRA/backup/run-now.json|" \
     "$INFRA/backup/systemd/$u" > "/etc/systemd/system/$u"
 done
 systemctl daemon-reload
@@ -31,6 +32,10 @@ if sudo -u "$USER_NAME" env RESTIC_PASSWORD="$RESTIC_PASSWORD" restic -r "$BACKU
 else
   fix "no backup snapshot yet: Admin › Backups › history, or $INFRA/backup/status.json"
 fi
+# "Back up now" / "Full backup" start right away. Switched on only now: the first backup above is started by hand
+# with its own run-now.json, and the watcher must not start a second run at the same time.
+systemctl enable --now office-mail-backup-now.path >/dev/null 2>&1
+systemctl is-active --quiet office-mail-backup-now.path && ok "office-mail-backup-now.path active (Back up now starts right away)" || fix "office-mail-backup-now.path not active"
 note "RESTIC_PASSWORD is in .env – without it no backup can be restored (password manager!)"
 
 finish "Next: infra/setup/setup.sh check"
