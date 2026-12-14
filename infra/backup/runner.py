@@ -21,7 +21,9 @@ page), once a day at its own time (schedule.archiveAt), as a separate backup tag
 import calendar
 import datetime as dt
 import fcntl
+import hashlib
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -46,6 +48,7 @@ ARCHIVE_PATHS = BASE / "archive-paths.json"     # the archive folders, written b
 ARCHIVE_RUNNING = BASE / "archive-running.json" # written every 30 s by the mail archive (admin-api) while it works
 BACKUP_WAITING = BASE / "backup-waiting.json"   # "a backup is due": the archive pauses, then this backup runs
 REPO_IDS = BASE / "repo-ids.json"               # the backup set (restic repo id) each location had at its first backup
+OFFICE_SETS = BASE / "officebox-sets.json"      # which office box logins exist in .env (no secrets: for the admin page)
 
 # 1 week: every periodic backup of the last 7 days (7 x 24 / 4 h = 42) + one daily backup for each of the last 7 days
 DEFAULT_KEEP = {"interval": 42, "daily": 7, "weekly": 0, "monthly": 0, "yearly": 0, "archive": 7, "manual": 3}
@@ -429,21 +432,48 @@ def set_id_of(repo, env, log):
     return json.loads(out)["id"]
 
 
-def office_login():
-    """OFFICEBOX_USER / OFFICEBOX_PASSWORD from infra/.env (the office box's restic REST server login)."""
+def office_sets():
+    """The office box logins in infra/.env, one set per office box:
+         OFFICEBOX_1_USER / OFFICEBOX_1_PASSWORD / OFFICEBOX_1_TOKEN, OFFICEBOX_2_..., ...
+       The first version's OFFICEBOX_USER / _PASSWORD / _TOKEN count as set 1 (when there is no OFFICEBOX_1_*)."""
     e = env_file()
-    user, pw = e.get("OFFICEBOX_USER", ""), e.get("OFFICEBOX_PASSWORD", "")
-    if not user or not pw:
-        raise RuntimeError("OFFICEBOX_USER / OFFICEBOX_PASSWORD are missing in infra/.env")
-    SECRETS.append(pw)
-    return user, pw
+    sets = {}
+    for k, v in e.items():
+        m = re.fullmatch(r"OFFICEBOX_(\d{1,2})_(USER|PASSWORD|TOKEN)", k)
+        if m and v:
+            sets.setdefault(m.group(1), {})[m.group(2).lower()] = v
+    if "1" not in sets:
+        legacy = {x.lower(): e[f"OFFICEBOX_{x}"] for x in ("USER", "PASSWORD", "TOKEN") if e.get(f"OFFICEBOX_{x}")}
+        if legacy:
+            sets["1"] = legacy
+    return sets
+
+
+def write_office_sets():
+    """For the admin page (dropdown) and admin-api (which box is calling): names, yes/no, and a one-way token
+    fingerprint (sha256). Never a password or a token."""
+    out = {}
+    for n, s in sorted(office_sets().items(), key=lambda x: int(x[0])):
+        out[n] = {"user": s.get("user", ""), "password": bool(s.get("password")), "token": bool(s.get("token")),
+                  "tokenSha256": hashlib.sha256(s["token"].encode()).hexdigest() if s.get("token") else ""}
+    save_json(OFFICE_SETS, {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "sets": out})
+
+
+def office_login(loc):
+    """User / password of the location's login set (Admin > Backups: "Login") from infra/.env."""
+    n = str(loc.get("loginSet") or 1)
+    s = office_sets().get(n, {})
+    if not s.get("user") or not s.get("password"):
+        raise RuntimeError(f"Office box login set {n} is missing in infra/.env (OFFICEBOX_{n}_USER / OFFICEBOX_{n}_PASSWORD)")
+    SECRETS.append(s["password"])
+    return s["user"], s["password"]
 
 
 def repo_of(loc):
     """restic address of a location: a folder, or rest:http://user:pass@host:port/name for the office box."""
     if not is_office(loc):
         return os.path.expanduser(loc["path"])
-    user, pw = office_login()
+    user, pw = office_login(loc)
     u = urllib.parse.urlsplit(loc["path"])
     netloc = f"{urllib.parse.quote(user, safe='')}:{urllib.parse.quote(pw, safe='')}@{u.netloc}"
     SECRETS.append(urllib.parse.quote(pw, safe=""))
@@ -453,7 +483,7 @@ def repo_of(loc):
 def check_office(loc):
     """Can the office box be reached, does it accept our login, and is our backup set there? (no restic needed)
     found: the set exists. A set that existed before (known) but is gone now = failure (disk not mounted?)."""
-    user, pw = office_login()
+    user, pw = office_login(loc)
     known = known_set(loc)
     req = urllib.request.Request(loc["path"].rstrip("/") + "/config", method="HEAD")
     req.add_header("Authorization", "Basic " + __import__("base64").b64encode(f"{user}:{pw}".encode()).decode())
@@ -585,6 +615,10 @@ def to_location(loc, reasons, kind, staging, env, log, sched):
 def check_locations(s):
     """Can each location's folder be used? Quick (no restic): the folder (or the folder it will be
     created in) must exist and be writable. Runs on every start and right after settings are saved."""
+    try:
+        write_office_sets()
+    except Exception as e:
+        print(f"office box login list: {e}", file=sys.stderr)
     out = {}
     for loc in s["locations"]:
         if is_office(loc):

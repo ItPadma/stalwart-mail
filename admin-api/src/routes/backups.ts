@@ -64,6 +64,7 @@ const Location = z.object({
   type: z.enum(['folder', 'office']).default('folder'),
   path: z.string().trim().max(200),
   cleanupAt: z.string().regex(/^(19|2[0-3]|0[0-4]):[0-5]\d$/, 'Cleanup times must be between 19:00 and 04:30').default('23:30'), // office box: when it cleans up itself
+  loginSet: z.number().int().min(1).max(99).default(1), // office box: OFFICEBOX_<n>_USER / _PASSWORD / _TOKEN in .env (one set per box)
   enabled: z.boolean(),
   use: z.object({ quick: z.boolean(), nightly: z.boolean(), weekly: z.boolean(), monthly: z.boolean(), yearly: z.boolean(), manual: z.boolean(), archive: z.boolean().default(false) }),
   keep: Keep,
@@ -158,6 +159,7 @@ export async function readSettings(): Promise<BackupSettings | null> {
           isDefault: true,
           type: 'folder' as const,
           cleanupAt: '23:30',
+          loginSet: 1,
           path: raw.location,
           enabled: true,
           use: { quick: true, nightly: true, weekly: true, monthly: true, yearly: true, manual: true, archive: false },
@@ -183,12 +185,18 @@ export async function readSettings(): Promise<BackupSettings | null> {
     l.keep = { ...l.keep, archive: l.keep.archive ?? 7, manual: l.keep.manual ?? 3 }
     l.type ??= 'folder'
     l.cleanupAt ??= '23:30'
+    l.loginSet ??= 1
   }
   if (s.locations?.length && !s.locations.some((l) => l.isDefault)) {
     s.locations[0] = { ...s.locations[0], isDefault: true, name: s.locations[0].name === 'Local disk' ? 'Default backup' : s.locations[0].name }
   }
   return s
 }
+
+// Office box logins in .env: OFFICEBOX_<n>_USER / _PASSWORD / _TOKEN, one set per box. The runner (on the server, where
+// .env lives) writes this list: names, yes/no, and a one-way fingerprint of each token, never a secret.
+export type OfficeSet = { user: string; password: boolean; token: boolean; tokenSha256: string }
+export const readOfficeSets = async () => (await readJson<{ sets?: Record<string, OfficeSet> }>('officebox-sets.json', {})).sets ?? {}
 
 // ---------- Audit: every change by name, with a plain sentence ----------
 const USE_LABEL = { quick: 'Periodic', nightly: 'Daily', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly', manual: 'Manual', archive: 'Archive' } as const
@@ -227,6 +235,7 @@ export function describeChanges(a: BackupSettings | null, b: BackupSettings): [a
     if (o.name !== l.name) edits.push(`name ${o.name} → ${l.name}`)
     if (o.path !== l.path) edits.push(`${l.type === 'office' ? 'address' : 'folder'} ${o.path} → ${l.path}`)
     if (l.type === 'office' && (o.cleanupAt ?? '23:30') !== l.cleanupAt) edits.push(`cleanup on the office box at ${o.cleanupAt ?? '23:30'} → ${l.cleanupAt}`)
+    if (l.type === 'office' && (o.loginSet ?? 1) !== l.loginSet) edits.push(`login set ${o.loginSet ?? 1} → ${l.loginSet}`)
     if (uses(o) !== uses(l)) edits.push(`receives ${uses(o) || 'nothing'} → ${uses(l)}`)
     if (keeps(o.keep) !== keeps(l.keep)) edits.push(`keeps ${keeps(o.keep)} → ${keeps(l.keep)}`)
     if (edits.length) out.push(['backup.location.edit', l.name, `Changed ${o.name}: ${edits.join('; ')}`])
@@ -271,13 +280,14 @@ function labelRuns(status: BackupStatus, kept: Kept | null): BackupStatus {
 backups.get('/', requireRole(...VIEW), async (_req, res) => {
   const admin = res.locals.admin as Admin
   const isSuper = admin.roles.includes(ROLES.superAdmin)
-  const [settings, rawStatus, pending, checks, kept, office] = await Promise.all([
+  const [settings, rawStatus, pending, checks, kept, office, sets] = await Promise.all([
     readSettings(),
     readStatus(),
     readJson<unknown>('run-now.json', null),
     readJson<unknown>('location-check.json', null), // written by the runner: can each folder be used?
     readJson<Kept | null>('kept.json', null), // which backups the Saved backups limit keeps, and as what
     readJson<unknown>('officebox-report.json', null), // the office box's own cleanup reports
+    readOfficeSets(), // which office box logins exist in .env (written by the runner)
   ])
   const status = labelRuns(rawStatus, kept)
   res.json({
@@ -286,6 +296,8 @@ backups.get('/', requireRole(...VIEW), async (_req, res) => {
     runRequested: !!pending,
     checks: isSuper ? checks : null,
     officeReports: isSuper ? office : null,
+    // for the "Login" dropdown: names and yes/no only (the token fingerprints stay on the server)
+    officeboxSets: isSuper ? Object.fromEntries(Object.entries(sets).map(([n, x]) => [n, { user: x.user, password: x.password, token: x.token }])) : null,
   })
 })
 

@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCircle2, DatabaseBackup, HardDrive, Loader2, Pencil
 import { useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useAuth } from 'react-oidc-context'
-import { adminApi, type BackupKeep, type BackupLocation, type BackupRun, type BackupSettings, type LocationCheck, type OfficeReport } from '../api/admin'
+import { adminApi, type BackupKeep, type BackupLocation, type BackupRun, type BackupSettings, type LocationCheck, type OfficeReport, type OfficeSet } from '../api/admin'
 import AppLayout from '../components/AppLayout'
 import Dialog from '../components/Dialog'
 import Switch from '../components/Switch'
@@ -58,6 +58,10 @@ const KEEP_ROWS: { key: keyof BackupKeep; label: (h: number) => string; unit: st
   { key: 'yearly', label: () => 'Yearly backups', unit: 'years' },
   { key: 'archive', label: () => 'Archive backups', unit: 'days' },
 ]
+// Office box login sets from .env (listed by the runner): complete = user, password and token all there
+const setReady = (s?: OfficeSet) => !!s && !!s.user && s.password && s.token
+const setLabel = (n: string, s?: OfficeSet) =>
+  !s ? `Set ${n} · not in .env` : setReady(s) ? `Set ${n} · ${s.user}` : `Set ${n} · ${!s.user ? 'user' : !s.password ? 'password' : 'token'} missing in .env`
 // Office box address: http(s)://host[:port]/name (no login in it)
 const OFFICE_URL = /^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?\/[A-Za-z0-9._-]+$/
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
@@ -359,7 +363,10 @@ export default function AdminBackupsPage() {
                             {l.type === 'office' && <span className="rounded-full bg-brand-50 px-2 py-0.5 text-xs font-normal text-brand-800">Office box · add-only</span>}
                             {!l.enabled && <span className="text-sm font-normal text-gray-500">(off)</span>}
                           </div>
-                          <div className="break-all font-mono text-xs text-gray-500 sm:truncate">{l.path}</div>
+                          <div className="break-all font-mono text-xs text-gray-500 sm:truncate">
+                            {l.path}
+                            {l.type === 'office' && <span className="font-sans"> · login set {l.loginSet ?? 1}{data?.officeboxSets?.[String(l.loginSet ?? 1)]?.user ? ` (${data.officeboxSets[String(l.loginSet ?? 1)].user})` : ''}</span>}
+                          </div>
                           <FolderStatus check={data?.checks?.locations[l.id]} path={l.path} office={l.type === 'office'} />
                           {l.type === 'office' && <OfficeCleanup report={data?.officeReports?.[l.id]} at={l.cleanupAt ?? '23:30'} />}
                           <div className="mt-1 flex flex-wrap gap-1.5">
@@ -476,6 +483,7 @@ export default function AdminBackupsPage() {
         <LocationDialog
           location={editing}
           settings={full}
+          sets={data?.officeboxSets ?? {}}
           onClose={() => setEditing(null)}
           onSave={(loc, changes) => {
             const exists = full.locations.some((x) => x.id === loc.id)
@@ -712,6 +720,7 @@ const EMPTY: Omit<BackupLocation, 'id'> = {
   path: '',
   type: 'folder',
   cleanupAt: '23:30',
+  loginSet: 1,
   enabled: true,
   use: { quick: false, nightly: true, weekly: true, monthly: true, yearly: true, manual: true },
   keep: { interval: 1, daily: 7, weekly: 4, monthly: 12, yearly: 0, archive: 7, manual: 3 },
@@ -720,11 +729,13 @@ const EMPTY: Omit<BackupLocation, 'id'> = {
 function LocationDialog({
   location,
   settings,
+  sets,
   onClose,
   onSave,
 }: {
   location: BackupLocation | 'new' | null
   settings: BackupSettings
+  sets: Record<string, OfficeSet>
   onClose: () => void
   onSave: (loc: BackupLocation, changes: string[]) => void
 }) {
@@ -743,6 +754,8 @@ function LocationDialog({
       ? 'Give the location a name.'
       : form && form.type === 'office' && !OFFICE_URL.test(form.path.trim())
         ? 'Office box address: like http://10.8.0.2:8000/mail (the login is in .env, not here)'
+      : form && form.type === 'office' && !setReady(sets[String(form.loginSet ?? 1)])
+        ? `Login set ${form.loginSet ?? 1} is not complete in .env: it needs OFFICEBOX_${form.loginSet ?? 1}_USER, _PASSWORD and _TOKEN.`
       : form && form.type !== 'office' && !/^\/[A-Za-z0-9._\-/]+$/.test(form.path.trim())
         ? 'Folder must be a full path on the server without spaces, e.g. /mnt/backup-disk/restic-repo'
         : form && settings.locations.some((x) => x.id !== form.id && x.path === form.path.trim())
@@ -766,6 +779,8 @@ function LocationDialog({
       return out
     }
     if (f.type === 'office' && (before.cleanupAt ?? '23:30') !== f.cleanupAt) out.push(`The office box cleans up at ${f.cleanupAt} instead of ${before.cleanupAt ?? '23:30'}.`)
+    if (f.type === 'office' && (before.loginSet ?? 1) !== f.loginSet)
+      out.push(`Login set ${before.loginSet ?? 1} → ${f.loginSet}: backups use that login, and only the office box with OFFICEBOX_${f.loginSet}_TOKEN cleans this location up.`)
     if (before.path !== f.path) out.push(`Folder changes to ${f.path}: a NEW backup set starts there. Backups in ${before.path} are not moved or deleted; restoring them needs the old folder.`)
     for (const u of USE) {
       if (before.use[u.key] && !f.use[u.key]) out.push(`${u.label(h)} backups no longer go to ${f.name}.`)
@@ -813,7 +828,20 @@ function LocationDialog({
               <label className="block">
                 <span className="mb-1 block text-sm text-gray-600">Office box address</span>
                 <input className={`${field} font-mono text-sm`} placeholder="e.g. http://10.8.0.2:8000/mail" value={form.path} onChange={(e) => setForm({ ...form, path: e.target.value })} />
-                <span className="mt-1 block text-xs text-gray-500">Add-only: the mail server can add backups there but never delete them. The login is OFFICEBOX_USER / OFFICEBOX_PASSWORD in .env.</span>
+                <span className="mt-1 block text-xs text-gray-500">Add-only: the mail server can add backups there but never delete them.</span>
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-sm text-gray-600">Login</span>
+                <select className={`${field} cursor-pointer`} value={form.loginSet ?? 1} onChange={(e) => setForm({ ...form, loginSet: Number(e.target.value) })}>
+                  {[...new Set([...Object.keys(sets), String(form.loginSet ?? 1)])]
+                    .sort((a, b) => Number(a) - Number(b))
+                    .map((n) => (
+                      <option key={n} value={n} disabled={!setReady(sets[n])}>
+                        {setLabel(n, sets[n])}
+                      </option>
+                    ))}
+                </select>
+                <span className="mt-1 block text-xs text-gray-500">From .env: OFFICEBOX_&lt;n&gt;_USER, _PASSWORD and _TOKEN, one set per office box. The office box uses the same token in its cleanup.env.</span>
               </label>
               <label className="block">
                 <span className="mb-1 block text-sm text-gray-600">Cleanup on the office box at</span>

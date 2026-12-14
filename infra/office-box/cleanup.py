@@ -11,7 +11,9 @@ Backups page of the mail server:
 
 Config: cleanup.env next to this file (or the file given with --config):
   MAIL_SERVER=https://mail.company.test
-  OFFICEBOX_TOKEN=...            same as OFFICEBOX_TOKEN in the mail server's infra/.env
+  OFFICEBOX_TOKEN=...            this box's token: same as OFFICEBOX_<n>_TOKEN in the mail server's infra/.env
+                                 (n = the login set its locations use; the first version's OFFICEBOX_TOKEN = set 1).
+                                 The mail server gives each box only the locations of its own set.
   REPO_ROOT=/srv/restic          the REST server's data folder
   RESTIC_PASSWORD=...            same as RESTIC_PASSWORD in the mail server's infra/.env
   INSECURE_TLS=0                 1 only on the laptop (self-signed certificate)

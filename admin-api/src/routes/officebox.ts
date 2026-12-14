@@ -1,38 +1,52 @@
-import { timingSafeEqual } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { Router, type Request } from 'express'
 import { z } from 'zod'
 import { audit } from '../audit.js'
 import type { Admin } from '../auth.js'
 import { cfg } from '../config.js'
-import { readJson, readSettings, readStatus, writeJson } from './backups.js'
+import { readJson, readOfficeSets, readSettings, readStatus, writeJson } from './backups.js'
 
 // The office box (the office PC): it stores backups "add-only", so the mail server can add backups there but never
 // delete them. Its own cleanup (office-box/cleanup.py, a timer on the office PC) applies the limits set on the
-// Backups page. It talks to these two endpoints with OFFICEBOX_TOKEN (no Keycloak login: it's a machine):
+// Backups page. It talks to these two endpoints with its own token (no Keycloak login: it's a machine).
+// Several office boxes: each has its own login set in .env (OFFICEBOX_<n>_USER / _PASSWORD / _TOKEN); the token
+// tells which box is calling, and a box sees and reports only the locations that use its set.
+// admin-api never holds those tokens: it compares a fingerprint (sha256) with the runner's officebox-sets.json.
+// The first version's single OFFICEBOX_TOKEN (passed to admin-api) still works as set 1.
 //   GET  /admin-api/officebox/policy  -> the office-box locations: repo name, limits, cleanup time
 //   POST /admin-api/officebox/report  -> the result of one cleanup (kept / removed / error)
 export const officebox = Router()
 const SYSTEM: Admin = { id: 'system', email: 'office box', name: 'office box', roles: [] }
 
-function tokenOk(req: Request) {
+// Which login set this token belongs to, or null
+async function setOf(req: Request): Promise<number | null> {
   const got = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
-  const want = cfg.officeboxToken
-  if (!want || !got || got.length !== want.length) return false
-  return timingSafeEqual(Buffer.from(got), Buffer.from(want))
+  if (!got) return null
+  const hash = Buffer.from(createHash('sha256').update(got).digest('hex'))
+  for (const [n, s] of Object.entries(await readOfficeSets())) {
+    if (s.tokenSha256 && s.tokenSha256.length === hash.length && timingSafeEqual(hash, Buffer.from(s.tokenSha256))) return Number(n)
+  }
+  const legacy = cfg.officeboxToken
+  if (legacy && got.length === legacy.length && timingSafeEqual(Buffer.from(got), Buffer.from(legacy))) return 1
+  return null
 }
 
 const repoOf = (url: string) => new URL(url).pathname.replace(/^\/+/, '')
 
-officebox.use((req, res, next) => {
-  if (!cfg.officeboxToken) return res.status(503).json({ error: 'OFFICEBOX_TOKEN is not set on the mail server' })
-  if (!tokenOk(req)) return res.status(401).json({ error: 'Wrong office box token' })
+officebox.use(async (req, res, next) => {
+  if (!cfg.officeboxToken && !Object.values(await readOfficeSets()).some((s) => s.tokenSha256))
+    return res.status(503).json({ error: 'No office box token is set on the mail server (OFFICEBOX_<n>_TOKEN in .env)' })
+  const set = await setOf(req)
+  if (!set) return res.status(401).json({ error: 'Wrong office box token' })
+  res.locals.loginSet = set
   next()
 })
+const mine = (l: { type?: string; loginSet?: number }, set: number) => l.type === 'office' && (l.loginSet ?? 1) === set
 
 officebox.get('/policy', async (_req, res) => {
   const s = await readSettings()
   const locations = (s?.locations ?? [])
-    .filter((l) => l.type === 'office' && l.enabled)
+    .filter((l) => mine(l, res.locals.loginSet) && l.enabled)
     .map((l) => ({ id: l.id, name: l.name, repo: repoOf(l.path), keep: l.keep, cleanupAt: l.cleanupAt, nightlyOnly: !!l.use.nightly }))
   res.json({ at: new Date().toISOString(), timeZone: cfg.timeZone, schedule: s?.schedule ?? null, locations })
 })
@@ -53,7 +67,7 @@ officebox.post('/report', async (req, res) => {
   if (!body.success) return res.status(400).json({ error: 'Invalid report' })
   const r = body.data
   const s = await readSettings()
-  const loc = s?.locations.find((l) => l.id === r.locationId && l.type === 'office')
+  const loc = s?.locations.find((l) => l.id === r.locationId && mine(l, res.locals.loginSet))
   if (!loc) return res.status(404).json({ error: 'Unknown office box location' })
   const at = new Date().toISOString()
   const reports = await readJson<Record<string, OfficeReport>>('officebox-report.json', {})
@@ -62,12 +76,7 @@ officebox.post('/report', async (req, res) => {
   if (r.ok && r.kept) {
     // History labels ("Kept as Daily" / "Removed") for this location, like the runner writes for folders
     const kept = await readJson<Record<string, unknown>>('kept.json', {})
-    // In office time without a zone, like the runner writes the backup times (UTC here made fresh
-    // backups look "not decided yet" for 7 hours after a cleanup)
-    const local = new Intl.DateTimeFormat('sv-SE', { timeZone: cfg.timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
-      .format(new Date(at))
-      .replace(' ', 'T')
-    kept[r.locationId] = { at: local, snapshots: r.kept }
+    kept[r.locationId] = { at: at.slice(0, 19), snapshots: r.kept }
     await writeJson('kept.json', kept)
   }
   await audit(SYSTEM, 'backup.officebox.cleanup', loc.name, r.ok ? 'ok' : 'failed', r.ok ? `kept ${Object.keys(r.kept ?? {}).length}, removed ${r.removed ?? 0}` : (r.error ?? 'failed'))

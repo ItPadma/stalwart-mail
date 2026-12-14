@@ -79,6 +79,7 @@ export type BackupLocation = {
   type?: 'folder' | 'office' // office = the office PC (add-only REST server); path is then its address
   path: string
   cleanupAt?: string // office box: when it cleans up itself (night time)
+  loginSet?: number // office box: its login set in .env (OFFICEBOX_<n>_USER / _PASSWORD / _TOKEN)
   enabled: boolean
   use: { quick: boolean; nightly: boolean; weekly: boolean; monthly: boolean; yearly: boolean; manual: boolean; archive?: boolean } // archive: with the Daily
   keep: BackupKeep
@@ -113,7 +114,9 @@ export type BackupInfo = {
   runRequested: boolean
   checks?: { checkedAt: string; locations: Record<string, LocationCheck> } | null
   officeReports?: Record<string, OfficeReport> | null // the office box's own cleanup results
+  officeboxSets?: Record<string, OfficeSet> | null // the office box logins found in .env (names only, no secrets)
 }
+export type OfficeSet = { user: string; password: boolean; token: boolean }
 export type OfficeReport = { ok: boolean; at: string; error?: string; kept?: number; removed?: number; repoSize?: number; snapshotCount?: number }
 export type AuditEntry = { time: string; actor: string; action: string; target: string; result: 'ok' | 'failed'; detail?: string }
 export type AuditQuery = { area: string; result: string; q: string; from: string; to: string }
