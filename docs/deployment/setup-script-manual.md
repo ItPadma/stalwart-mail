@@ -4,6 +4,8 @@ Automated, staged deployment script for setting up a fresh production VPS from a
 
 For the manual step-by-step equivalent, see the [Go-Live Guide](go-live-guide.md).
 
+> **Confidentiality rule:** Keep the real company name **only** in `frontend/src/config.ts`. Never put real company names, secrets, or `infra/.env` files in documentation or git commits (`company.test` and `<domain>` are used as placeholders).
+
 ---
 
 ## Quick Reference

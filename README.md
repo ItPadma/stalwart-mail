@@ -2,8 +2,6 @@
 
 Self-hosted corporate email, calendar, archive, and administration platform built on **Stalwart Mail Server**, **Keycloak**, **PostgreSQL**, **ClamAV**, **Nginx**, an **Express + TypeScript** admin API, and a **React + Vite + TypeScript** web app.
 
-> **Confidentiality rule:** The real company name lives **only** in `frontend/src/config.ts`. Never put real company names, secrets, or `.env` files in documentation or git commits (`company.test` and `<domain>` are used as placeholders).
-
 ---
 
 ## Documentation Menu
@@ -31,7 +29,7 @@ Technical reference for programmers maintaining or extending the platform:
 - [**Architecture, Layout & Data Storage**](docs/developer/architecture-and-layout.md) — System diagram, tech stack, folder map, and where every piece of data lives
 - [**System Process Flows**](docs/developer/flows.md) — Sign-in (OIDC), sending/receiving mail (MTA hook + ClamAV), quarantine release, backups, and calendar flows
 - [**Admin API Reference**](docs/developer/api-reference.md) — Complete `/admin-api` endpoint list, required roles, and error format
-- [**Environment Variables**](docs/developer/environment-variables.md) — Secrets in `infra/.env`, `admin-api` settings, and laptop-only flags
+- [**Environment Setup & Variables**](docs/developer/environment-variables.md) — How to set up `infra/.env` and all required variable names
 - [**Development, Conventions & Testing**](docs/developer/development-and-testing.md) — Local dev commands, UI/coding conventions, and pre-commit checklist
 
 ### 4. Deployment, Recovery & Backup Server
@@ -46,7 +44,7 @@ Infrastructure setup and disaster recovery:
 ## Quick Start (Local Development)
 
 ```bash
-# 1. Start backend services (Postgres, Stalwart, Keycloak, ClamAV, admin-api, Nginx)
+# 1. Configure infra/.env (see docs/developer/environment-variables.md) and start backend services
 cd infra && docker compose up -d
 
 # 2. Run the web app with hot reload (http://localhost:5173)
