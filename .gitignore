@@ -60,3 +60,4 @@ company-realm*.json
 infra/company-realm*.json
 infra/setup/export/
 infra/setup/.state
+infra/backup/officebox-sets.json
