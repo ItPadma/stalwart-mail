@@ -409,7 +409,7 @@ async function publicRequest<T>(path: string, init?: RequestInit): Promise<T> {
   if (!r.ok) throw new Error(body.error ?? `Server: ${r.status} ${r.statusText}`)
   return body as T
 }
-export type ForgotResult = { status: 'sent'; sentTo: string } | { status: 'no-recovery' | 'not-found' | 'disabled' }
+export type ForgotResult = { status: 'accepted' } | { status: 'sent'; sentTo: string } | { status: 'no-recovery' | 'not-found' | 'disabled' }
 export const publicApi = {
   forgot: (login: string) => publicRequest<ForgotResult>('/forgot', { method: 'POST', body: JSON.stringify({ login }) }),
   checkReset: (token: string) => publicRequest<{ valid: boolean }>(`/reset/${encodeURIComponent(token)}`),

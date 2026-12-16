@@ -118,18 +118,31 @@ export async function cleanup() {
 }
 
 // ---------- Release mark ----------
-// A released outgoing email is sent again; this signed header tells the scan hook "already approved".
+// A released outgoing email is sent again; this signed, single-use, short-lived header tells the scan hook "already approved".
 export const RELEASE_HEADER = 'X-Office-Release'
+const RELEASE_TTL_MS = 5 * 60_000
+const pendingReleases = new Map<string, number>() // quarantine id -> expiry timestamp
 const sign = (id: string) => createHmac('sha256', cfg.mtaHookSecret || 'unset').update(id).digest('hex')
 
 export function markReleased(raw: Buffer, id: string): Buffer {
+  const now = Date.now()
+  for (const [k, exp] of pendingReleases) if (exp < now) pendingReleases.delete(k)
+  pendingReleases.set(id, now + RELEASE_TTL_MS)
   return Buffer.concat([Buffer.from(`${RELEASE_HEADER}: ${id}.${sign(id)}\r\n`, 'binary'), raw])
 }
 
 export function isReleased(headerValue: string | undefined): boolean {
   const m = headerValue?.trim().match(/^([0-9a-f-]{36})\.([0-9a-f]{64})$/)
   if (!m) return false
+  const id = m[1]
+  const exp = pendingReleases.get(id)
+  if (!exp || exp < Date.now()) {
+    pendingReleases.delete(id)
+    return false
+  }
   const a = Buffer.from(m[2])
-  const b = Buffer.from(sign(m[1]))
-  return a.length === b.length && timingSafeEqual(a, b)
+  const b = Buffer.from(sign(id))
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return false
+  pendingReleases.delete(id) // single-use: cannot be replayed on future emails
+  return true
 }

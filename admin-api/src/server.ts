@@ -59,10 +59,10 @@ api.use('/archive', archive)
 api.use('/calendar', calendar) // any signed-in person (holidays, team switches); admin parts check roles
 app.use('/admin-api', api)
 
-// Errors: log the details, send a short message
+// Errors: log full details server-side, send a generic message to clients
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   console.error(err)
-  res.status(500).json({ error: err instanceof Error ? err.message : 'Unexpected error' })
+  res.status(500).json({ error: 'Something went wrong. Please try again or contact an administrator.' })
 })
 
 // Quarantine: delete items older than 30 days, every hour

@@ -21,13 +21,13 @@ password.post('/forgot', async (req, res) => {
   if (!allow(`forgot-ip:${ip(req)}`, 30, 3600_000)) return res.status(429).json({ error: 'Too many requests from this device. Try again in an hour.' })
 
   const u = await userByLogin(body.data.login).catch(() => null)
-  if (!u?.id) return res.json({ status: 'not-found' })
+  if (!u?.id) return res.json({ status: 'accepted' })
   const who = self(u.username!)
-  if (!u.enabled) return res.json({ status: 'disabled' })
+  if (!u.enabled) return res.json({ status: 'accepted' })
   const to = recoveryOf(u)
   if (!to) {
     await audit(who, 'password.reset.request', u.username!, 'failed', `No recovery email on this account (from ${ip(req) || 'unknown address'})`)
-    return res.json({ status: 'no-recovery' })
+    return res.json({ status: 'accepted' })
   }
   if (!allow(`forgot-user:${u.id}`, 3, 3600_000))
     return res.status(429).json({ error: 'A reset link was already sent 3 times this hour. Check the recovery inbox (and its spam folder), or try again later.' })
@@ -50,7 +50,7 @@ password.post('/forgot', async (req, res) => {
       ].join('\n'),
     )
     await audit(who, 'password.reset.request', u.username!, 'ok', `Reset link sent to the recovery email (from ${ip(req) || 'unknown address'})`)
-    res.json({ status: 'sent', sentTo: mask(to) })
+    res.json({ status: 'accepted' })
   } catch (e) {
     console.error('forgot password:', e)
     await audit(who, 'password.reset.request', u.username!, 'failed', `Could not send: ${e instanceof Error ? e.message : String(e)}`)

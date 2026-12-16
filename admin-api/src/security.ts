@@ -31,6 +31,13 @@ const hits = new Map<string, number[]>()
 // true = allowed. e.g. allow('forgot-ip:1.2.3.4', 5, 3600_000) = 5 per hour
 export function allow(key: string, max: number, windowMs: number) {
   const now = Date.now()
+  if (hits.size > 1000) {
+    for (const [k, ts] of hits) {
+      const fresh = ts.filter((t) => now - t < windowMs)
+      if (fresh.length) hits.set(k, fresh)
+      else hits.delete(k)
+    }
+  }
   const list = (hits.get(key) ?? []).filter((t) => now - t < windowMs)
   if (list.length >= max) {
     hits.set(key, list)

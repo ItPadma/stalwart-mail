@@ -6,6 +6,12 @@ map $http_upgrade $connection_upgrade {
     ''      close;
 }
 
+# Allow Capacitor Android WebView (https://localhost) to call mail.<domain> APIs
+map $http_origin $cors_origin {
+    "https://localhost" "https://localhost";
+    default             "";
+}
+
 resolver 127.0.0.11 valid=10s ipv6=off;    # Docker's DNS, re-read every 10 s
 
 # Real visitor IP behind Cloudflare (list made by scripts/prepare-server.sh, refreshed monthly)
@@ -41,7 +47,30 @@ server {
     set $adminapi http://admin-api:3000;
     set $stalwart https://stalwart:443;
 
+    # Browser security headers (repeated in locations that set their own add_header)
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+
+    # Internal only: Stalwart calls http://admin-api:3000/admin-api/mta-hook over Docker directly
+    location = /admin-api/mta-hook {
+        return 404;
+    }
+
     location /admin-api/public/ {
+        if ($request_method = OPTIONS) {
+            add_header Access-Control-Allow-Origin $cors_origin always;
+            add_header Access-Control-Allow-Methods "GET, POST, PUT, PATCH, DELETE, OPTIONS" always;
+            add_header Access-Control-Allow-Headers "Authorization, Content-Type, X-File-Name" always;
+            add_header Access-Control-Max-Age 86400 always;
+            return 204;
+        }
+        add_header Access-Control-Allow-Origin $cors_origin always;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "no-referrer" always;
         limit_req zone=pw_public burst=10 nodelay;
         proxy_pass $adminapi;
         proxy_set_header Host $host;
@@ -50,6 +79,18 @@ server {
     }
 
     location /admin-api/ {
+        if ($request_method = OPTIONS) {
+            add_header Access-Control-Allow-Origin $cors_origin always;
+            add_header Access-Control-Allow-Methods "GET, POST, PUT, PATCH, DELETE, OPTIONS" always;
+            add_header Access-Control-Allow-Headers "Authorization, Content-Type, X-File-Name" always;
+            add_header Access-Control-Max-Age 86400 always;
+            return 204;
+        }
+        add_header Access-Control-Allow-Origin $cors_origin always;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "no-referrer" always;
         proxy_pass $adminapi;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
@@ -73,6 +114,19 @@ server {
 
     # Stalwart: only what the web app needs (its own admin panel is on mx.<domain>)
     location ~ ^/(jmap|\.well-known/jmap) {
+        if ($request_method = OPTIONS) {
+            add_header Access-Control-Allow-Origin $cors_origin always;
+            add_header Access-Control-Allow-Methods "GET, POST, PUT, PATCH, DELETE, OPTIONS" always;
+            add_header Access-Control-Allow-Headers "Authorization, Content-Type" always;
+            add_header Access-Control-Max-Age 86400 always;
+            return 204;
+        }
+        proxy_hide_header Access-Control-Allow-Origin;
+        add_header Access-Control-Allow-Origin $cors_origin always;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "no-referrer" always;
         proxy_pass $stalwart;
         proxy_ssl_server_name on;
         proxy_ssl_name mx.${DOMAIN};
@@ -92,10 +146,18 @@ server {
     location /assets/ {
         expires 1y;
         add_header Cache-Control "public, immutable";
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "no-referrer" always;
         try_files $uri =404;
     }
     location / {
         add_header Cache-Control "no-cache";
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "no-referrer" always;
         try_files $uri /index.html;
     }
 }

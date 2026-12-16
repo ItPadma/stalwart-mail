@@ -73,7 +73,18 @@ export function ForgotPasswordPage() {
 
   return (
     <Frame title="Forgot password">
-      {result?.status === 'sent' ? (
+      {result?.status === 'accepted' ? (
+        <div className="space-y-3 text-gray-700">
+          <p className="flex gap-2">
+            <Mail size={20} className="mt-0.5 shrink-0 text-brand-800" />
+            <span>
+              If that account is active and has a recovery email, we sent a password reset link. It works once, for 30 minutes.
+            </span>
+          </p>
+          <p className="text-sm text-gray-500">Nothing after a few minutes? Check your personal inbox&apos;s spam folder, or ask IT helpdesk to reset your password.</p>
+          <BackToSignIn />
+        </div>
+      ) : result?.status === 'sent' ? (
         <div className="space-y-3 text-gray-700">
           <p className="flex gap-2">
             <Mail size={20} className="mt-0.5 shrink-0 text-brand-800" />
