@@ -1,4 +1,6 @@
 import { useEffect, type ReactNode } from 'react'
+import { Capacitor } from '@capacitor/core'
+import { StatusBar, Style } from '@capacitor/status-bar'
 import { useAuth } from 'react-oidc-context'
 import { Navigate, Route, Routes, useLocation } from 'react-router'
 import { BRAND } from './config'
@@ -44,6 +46,14 @@ export default function App() {
   const { pathname } = useLocation()
   const isPublic = PUBLIC.includes(pathname.replace(/\/+$/, ''))
   const needsLogin = !isPublic && !auth.isLoading && !auth.isAuthenticated && !auth.error && !auth.activeNavigator
+
+  // Native Android polish: brand status bar (hardware Back is handled natively in MainActivity.java)
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    void StatusBar.setOverlaysWebView({ overlay: false }).catch(() => {})
+    void StatusBar.setBackgroundColor({ color: '#1e40af' }).catch(() => {})
+    void StatusBar.setStyle({ style: Style.Dark }).catch(() => {})
+  }, [])
 
   // Go straight to the login page (no extra "Sign in" click)
   useEffect(() => {

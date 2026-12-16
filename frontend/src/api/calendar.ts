@@ -1,5 +1,6 @@
 // Calendar on Stalwart (JMAP for Calendars), plus the calendar parts of our admin-api.
 // Personal calendar = the person's own account; team calendars = shared accounts (e.g. sales@) they are a member of.
+import { API_BASE } from '../config'
 import { mailAccountId, type Session } from './jmap'
 import { addDays, addMonths, fromWall, localString, parseDuration, parseLocal, toWall } from '../utils/calendarTime'
 
@@ -14,7 +15,7 @@ async function jmap(token: string, session: Session, calls: Call[], _extra?: str
   const u = new URL(session.apiUrl, window.location.origin)
   let r: Response
   try {
-    r = await fetch(u.pathname + u.search, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ using: USING, methodCalls: calls }) })
+    r = await fetch(`${API_BASE}${u.pathname}${u.search}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ using: USING, methodCalls: calls }) })
   } catch {
     throw new Error("Can't reach the mail server. Check your internet connection and try again.")
   }
@@ -231,7 +232,7 @@ export function occurrences(e: CalEvent, account: CalAccount, fromUtc: number, t
 // ---------------------------------------------------------------- admin-api (holidays, team switches, my settings)
 export type Holiday = { date: string; name: string; kind: 'national' | 'cuti' }
 async function api<T>(token: string, path: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(`/admin-api${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...init?.headers } })
+  const r = await fetch(`${API_BASE}/admin-api${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...init?.headers } })
   const body = await r.json().catch(() => ({}))
   if (!r.ok) throw new Error(body.error ?? `Admin service: ${r.status}`)
   return body as T

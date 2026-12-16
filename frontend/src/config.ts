@@ -1,6 +1,11 @@
 // One place for settings. Later, limits will come from the super-admin Limits page.
+import { Capacitor } from '@capacitor/core'
 
 export const OWN_DOMAIN = 'company.test'
+
+// In a browser, API/JMAP calls use the same origin (''). Inside the Android APK (Capacitor),
+// the UI is bundled at https://localhost so API calls target https://mail.<OWN_DOMAIN>.
+export const API_BASE = Capacitor.isNativePlatform() ? `https://mail.${OWN_DOMAIN}` : ''
 
 export const OIDC = {
   authority: 'https://auth.company.test/realms/company',

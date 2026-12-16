@@ -100,7 +100,7 @@ services:
       - keycloak
       - admin-api
     ports:
-      - "127.0.0.1:443:443"
+      - "443:443"
     volumes:
       - ./nginx/conf:/etc/nginx/conf.d:ro      # your "conf" folder → nginx's conf.d
       - ./nginx/certs:/etc/nginx/certs:ro

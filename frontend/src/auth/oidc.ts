@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core'
 import { WebStorageStateStore } from 'oidc-client-ts'
 import { OIDC } from '../config'
 
@@ -7,7 +8,10 @@ export const oidcConfig = {
   redirect_uri: window.location.origin + '/',
   post_logout_redirect_uri: window.location.origin + '/',
   scope: 'openid profile email',
-  userStore: new WebStorageStateStore({ store: window.sessionStorage }),
+  // Keep APK users signed in across app restarts; keep per-tab sessionStorage on web
+  userStore: new WebStorageStateStore({
+    store: Capacitor.isNativePlatform() ? window.localStorage : window.sessionStorage,
+  }),
   // After login: go back to the page the person asked for (e.g. a meeting link from an email), else '/'.
   // A full page load there, not a router change: the router has already settled on '/' by now and its
   // catch-all would send the person to the inbox. They are signed in already (the login is kept in this tab).

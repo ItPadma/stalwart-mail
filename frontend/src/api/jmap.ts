@@ -1,4 +1,5 @@
 // Low-level JMAP: session, requests (with retry when busy), upload, download, sender identity.
+import { API_BASE } from '../config'
 
 export type Session = {
   apiUrl: string
@@ -29,15 +30,15 @@ async function send(url: string, init?: RequestInit): Promise<Response> {
   }
 }
 
-// Full URLs from the server (https://mail.company.test/...) are turned into paths,
-// so the browser stays on our own address and Vite/Nginx forwards them.
+// Full URLs from the server (https://mail.company.test/...) are turned into paths on web
+// (so Vite/Nginx forwards them) or prefixed with API_BASE inside the Capacitor APK.
 const localPath = (url: string) => {
   const u = new URL(url, window.location.origin)
-  return u.pathname + u.search
+  return `${API_BASE}${u.pathname}${u.search}`
 }
 
 export async function getSession(token: string): Promise<Session> {
-  const r = await send('/jmap/session', { headers: { Authorization: `Bearer ${token}` } })
+  const r = await send(`${API_BASE}/jmap/session`, { headers: { Authorization: `Bearer ${token}` } })
   if (!r.ok) throw new Error(`Session failed: ${r.status} ${r.statusText}`)
   return r.json()
 }

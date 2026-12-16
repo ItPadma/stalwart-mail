@@ -31,6 +31,7 @@ Technical reference for programmers maintaining or extending the platform:
 - [**Admin API Reference**](docs/developer/api-reference.md) — Complete `/admin-api` endpoint list, required roles, and error format
 - [**Environment Setup & Variables**](docs/developer/environment-variables.md) — How to set up `infra/.env` and all required variable names
 - [**Development, Conventions & Testing**](docs/developer/development-and-testing.md) — Local dev commands, UI/coding conventions, and pre-commit checklist
+- [**Android APK (Capacitor) Guide**](docs/developer/android-apk.md) — Syncing, building, testing, and customizing the Android APK
 
 ### 4. Deployment, Recovery & Backup Server
 Infrastructure setup and disaster recovery:

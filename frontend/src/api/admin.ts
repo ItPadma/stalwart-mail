@@ -1,4 +1,6 @@
 // Calls to our own admin backend (admin-api). The backend checks roles and talks to Keycloak/Stalwart.
+import { API_BASE } from '../config'
+
 export type StaffMember = {
   id: string
   username: string
@@ -237,7 +239,7 @@ export type ArchiveSearch = { q?: string; mailbox?: string; from?: string; to?: 
 async function request<T>(token: string, path: string, init?: RequestInit): Promise<T> {
   let r: Response
   try {
-    r = await fetch(`/admin-api${path}`, {
+    r = await fetch(`${API_BASE}/admin-api${path}`, {
       ...init,
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...init?.headers },
     })
@@ -257,7 +259,7 @@ export const adminApi = {
   scanFile: async (token: string, file: File): Promise<ScanResult> => {
     let r: Response
     try {
-      r = await fetch('/admin-api/mail/scan', {
+      r = await fetch(`${API_BASE}/admin-api/mail/scan`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) },
         body: file,
@@ -328,7 +330,7 @@ export const adminApi = {
   },
   archivedEmail: (token: string, id: number) => request<ArchivedEmail & { text: string; attachments: string[] }>(token, `/archive/emails/${id}`),
   archivedEml: async (token: string, id: number) => {
-    const r = await fetch(`/admin-api/archive/emails/${id}/eml`, { headers: { Authorization: `Bearer ${token}` } })
+    const r = await fetch(`${API_BASE}/admin-api/archive/emails/${id}/eml`, { headers: { Authorization: `Bearer ${token}` } })
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `Download failed: ${r.status}`)
     return r.blob()
   },
@@ -399,7 +401,7 @@ export type MyAppPasswords = {
 async function publicRequest<T>(path: string, init?: RequestInit): Promise<T> {
   let r: Response
   try {
-    r = await fetch(`/admin-api/public${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } })
+    r = await fetch(`${API_BASE}/admin-api/public${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } })
   } catch {
     throw new Error("Can't reach the server. Check your connection and try again.")
   }
