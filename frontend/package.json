@@ -11,7 +11,7 @@
     "android:sync": "npm run build && npx cap sync android"
   },
   "dependencies": {
-    "@capacitor/android": "^7.6.11",
+    "@capacitor/android": "^9.2.0",
     "@capacitor/app": "^7.1.2",
     "@capacitor/core": "^7.6.11",
     "@capacitor/status-bar": "^7.0.6",
