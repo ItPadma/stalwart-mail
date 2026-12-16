@@ -18,7 +18,7 @@ jobs:
     name: Secret scan (gitleaks)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: gitleaks/gitleaks-action@v2
@@ -29,7 +29,7 @@ jobs:
     name: Dependency audit (npm audit)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -44,7 +44,7 @@ jobs:
     name: Repo & config scan (Trivy)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Scan repo and configs
         run: |
           docker run --rm -v "$PWD:/src:ro" aquasec/trivy:latest fs /src \
@@ -56,7 +56,7 @@ jobs:
     name: Docker image scan (Trivy)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build admin-api image
         run: docker build -t office-email-admin-api:ci ./admin-api
       - name: Scan admin-api image
