@@ -49,7 +49,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/src:ro" aquasec/trivy:latest fs /src \
             --severity HIGH,CRITICAL --ignore-unfixed \
-            --skip-files /src/frontend/package-lock.json \
+            --skip-files /src/keycloak-theme/package-lock.json \
             --exit-code 1
 
   trivy-image:
