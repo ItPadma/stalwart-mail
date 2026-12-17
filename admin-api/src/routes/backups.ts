@@ -70,7 +70,7 @@ const Location = z.object({
   keep: Keep,
 }).superRefine((l, ctx) => {
   const k = l.keep
-  if (l.type === 'office' ? !OFFICE_URL.test(l.path) : !/^\/[A-Za-z0-9._\-/]+$/.test(l.path))
+  if (l.type === 'office' ? !OFFICE_URL.test(l.path) : !/^\/[A-Za-z0-9._\-/]+$/.test(l.path) || l.path.split('/').includes('..') || /^\/+$/.test(l.path))
     ctx.addIssue({
       code: 'custom',
       path: ['path'],
@@ -109,7 +109,7 @@ export const Settings = z
     }),
     locations: z.array(Location).min(1).max(5),
     notify: Notify,
-    composeProject: z.string().default('infra'),
+    composeProject: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/).default('infra'),
   })
   .superRefine((s, ctx) => {
     const ids = new Set(s.locations.map((l) => l.id))
@@ -306,7 +306,7 @@ backups.put('/settings', requireRole(ROLES.superAdmin), async (req, res) => {
   const admin = res.locals.admin as Admin
   if (req.body?.understood !== true) return res.status(400).json({ error: 'Please confirm that you understand the consequences.' })
   const before = await readSettings()
-  const parsed = Settings.safeParse({ ...req.body?.settings, notify: before?.notify ?? { report: true, alert: true } })
+  const parsed = Settings.safeParse({ ...req.body?.settings, notify: before?.notify ?? { report: true, alert: true }, composeProject: before?.composeProject ?? 'infra' })
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join('; ') })
   const oldDefault = before?.locations.find((l) => l.isDefault)
   if (oldDefault && !parsed.data.locations.some((l) => l.id === oldDefault.id && l.isDefault))

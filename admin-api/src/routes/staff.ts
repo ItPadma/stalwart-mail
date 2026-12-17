@@ -5,7 +5,7 @@ import { EMAIL, isLocked, mask, recoveryOf, setRecoveryEmail, unlock } from '../
 import { requireRole, type Admin } from '../auth.js'
 import { cfg, ROLES } from '../config.js'
 import { kc } from '../keycloak.js'
-import { createUser, folders, listAccounts, destroyAppPasswords, listAppPasswords, organisedMeetings, removeAllAppPasswords, updateAccount, type StalwartAccount } from '../stalwart.js'
+import { createUser, folders, listAccounts, listGroups, destroyAppPasswords, listAppPasswords, organisedMeetings, removeAllAppPasswords, setGroupMember, updateAccount, type StalwartAccount } from '../stalwart.js'
 import { createExportLink } from './export.js'
 import { DEFAULT_ZONE, isZone, readZones, setZone } from '../calendar/store.js'
 import { tempPassword, usernameFrom } from '../util.js'
@@ -218,7 +218,7 @@ async function loadTarget(rawId: string | string[], res: Response) {
     return null
   }
   const email = user.email ?? `${user.username}@${cfg.mailDomain}`
-  if (email.toLowerCase() === admin.email.toLowerCase()) {
+  if (user.id === admin.id || email.toLowerCase() === admin.email.toLowerCase()) {
     res.status(400).json({ error: "You can't do this to your own account." })
     return null
   }
@@ -325,6 +325,29 @@ async function dropAppPasswords(username: string) {
   }
 }
 
+// Deactivate: remove the person from all shared mailboxes / team groups (Keycloak + Stalwart) so a future
+// reactivation does not silently restore old team access. Never blocks the deactivation itself.
+async function dropSharedGroups(client: Awaited<ReturnType<typeof kc>>, userId: string, accountId?: string) {
+  try {
+    const groups = await client.users.listGroups({ id: userId, max: 500 })
+    if (!groups.length) return ''
+    const stalwartGroups = accountId ? await listGroups() : []
+    let removed = 0
+    for (const g of groups) {
+      if (!g.id) continue
+      await client.users.delFromGroup({ id: userId, groupId: g.id })
+      if (accountId && g.name) {
+        const sg = stalwartGroups.find((x) => x.name.toLowerCase() === g.name!.toLowerCase())
+        if (sg) await setGroupMember(accountId, sg.id, false).catch(() => {})
+      }
+      removed++
+    }
+    return removed ? `; removed from ${removed} shared mailbox${removed === 1 ? '' : 'es'}` : ''
+  } catch (e) {
+    return `; shared mailbox groups NOT removed: ${e instanceof Error ? e.message : String(e)}`
+  }
+}
+
 // Set or remove someone's recovery email (personal address for "Forgot password")
 staff.put('/:id/recovery-email', requireRole(...ADMINS), async (req, res) => {
   const body = z.object({ email: z.string().trim().toLowerCase().max(200).nullable() }).safeParse(req.body)
@@ -335,8 +358,9 @@ staff.put('/:id/recovery-email', requireRole(...ADMINS), async (req, res) => {
   try {
     await setRecoveryEmail(t.user.id!, body.data.email)
   } catch (e) {
+    console.error('staff.recoveryEmail failed:', e)
     await audit(t.admin, 'staff.recoveryEmail', t.email, 'failed', String(e))
-    return res.status(500).json({ error: e instanceof Error ? e.message : String(e) })
+    return res.status(500).json({ error: 'Could not update the recovery email right now. Please try again.' })
   }
   await audit(t.admin, 'staff.recoveryEmail', t.email, 'ok', body.data.email ? `Set the recovery email to ${mask(body.data.email)}` : 'Removed the recovery email')
   res.json({ ok: true })
@@ -425,6 +449,7 @@ staff.post('/:id/leaver', requireRole(...ADMINS), async (req, res) => {
     await t.client.users.update({ id: t.user.id! }, { enabled: false })
     await t.client.users.logout({ id: t.user.id! })
     extra = await dropAppPasswords(t.username) // before the rename (it looks the mailbox up by username)
+    extra += await dropSharedGroups(t.client, t.user.id!, active?.id)
     if (active) await updateAccount(active.id, { name: LEFT_PREFIX + t.username })
   } catch (e) {
     await audit(t.admin, 'staff.leaver', t.email, 'failed', String(e))
@@ -466,8 +491,9 @@ staff.post('/:id/export', requireRole(ROLES.superAdmin), async (req, res) => {
   try {
     await folders(left.id) // check access now, so a missing permission shows as a clear message
   } catch (e) {
+    console.error('staff.export failed:', e)
     await audit(t.admin, 'staff.export', t.email, 'failed', String(e))
-    return res.status(502).json({ error: e instanceof Error ? e.message : String(e) })
+    return res.status(502).json({ error: 'Could not access this mailbox for export right now. Check the server logs.' })
   }
   res.json({ url: createExportLink({ accountId: left.id, username: t.username, email: t.email, admin: t.admin }) })
 })

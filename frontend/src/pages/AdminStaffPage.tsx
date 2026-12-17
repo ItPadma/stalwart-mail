@@ -370,6 +370,7 @@ export default function AdminStaffPage() {
 
 function ConfirmBody({ pending, busy, getToken, onCancel, onConfirm }: { pending: Exclude<Pending, null>; busy: boolean; getToken: () => string; onCancel: () => void; onConfirm: () => void }) {
   const p = pending.person
+  const [confirmed, setConfirmed] = useState(false)
   // Before Deactivate: meetings this person organises can no longer be changed or cancelled afterwards
   const meetings = useQuery({ queryKey: ['admin', 'staff', 'meetings', p.id], queryFn: () => adminApi.organisedMeetings(getToken(), p.id), enabled: pending.kind === 'leaver' })
   const danger = pending.kind === 'leaver' || pending.kind === 'disable'
@@ -377,7 +378,7 @@ function ConfirmBody({ pending, busy, getToken, onCancel, onConfirm }: { pending
     reset: `${p.email} gets a new temporary password (shown once) and is signed out everywhere. They must change it at the next sign-in.`,
     disable: `${p.email} can't sign in and is signed out everywhere. Mail still arrives. Their app passwords (phones, Outlook) are removed too. Use this for a temporary block; you can unsuspend later.`,
     enable: `${p.email} can sign in again.`,
-    leaver: `${p.email} can't sign in. The mailbox is kept as an archive, but new mail to this address is rejected. Their app passwords (phones, Outlook) are removed. Use this when someone leaves the company. A super admin can export the archive.`,
+    leaver: `${p.email} can't sign in. The mailbox is kept as an archive, but new mail to this address is rejected. Their app passwords (phones, Outlook) are removed, and they will be removed from all shared mailboxes and team groups (an admin can re-add them if they are ever reactivated). Use this when someone leaves the company. A super admin can export the archive.`,
     reactivate: `${p.email} can sign in again with a new temporary password. Old mail is all there, but mail sent while deactivated was rejected and is not in the mailbox.`,
     quota: '',
   }[pending.kind]
@@ -406,12 +407,23 @@ function ConfirmBody({ pending, busy, getToken, onCancel, onConfirm }: { pending
           </div>
         </div>
       )}
+      {pending.kind === 'leaver' && (
+        <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-gray-200 bg-gray-50 p-3 text-sm text-gray-800">
+          <input
+            type="checkbox"
+            className="mt-0.5 h-4 w-4 rounded border-gray-300 text-red-600 focus:ring-red-500"
+            checked={confirmed}
+            onChange={(e) => setConfirmed(e.target.checked)}
+          />
+          <span>I understand {p.email} will lose sign-in access and be removed from all shared mailboxes and team groups.</span>
+        </label>
+      )}
       <div className="flex justify-end gap-2">
         <button disabled={busy} className="rounded-full px-4 py-2.5 text-gray-700 hover:bg-gray-100" onClick={onCancel}>
           Cancel
         </button>
         <button
-          disabled={busy}
+          disabled={busy || (pending.kind === 'leaver' && !confirmed)}
           className={`rounded-full px-5 py-2.5 font-medium text-white disabled:opacity-50 ${danger ? 'bg-red-600 hover:bg-red-700' : 'bg-brand-800 hover:bg-brand-900'}`}
           onClick={onConfirm}
         >

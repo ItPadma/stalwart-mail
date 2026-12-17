@@ -39,7 +39,8 @@ account.post('/recovery-email', async (req, res) => {
       [`Your code to confirm this recovery email for ${me(res).email} is:`, '', `    ${code}`, '', 'It works for 15 minutes.', "Didn't ask for this? Ignore this email."].join('\n'),
     )
   } catch (e) {
-    return res.status(502).json({ error: `The code could not be sent: ${e instanceof Error ? e.message : String(e)}` })
+    console.error('account.recoveryEmail.send failed:', e)
+    return res.status(502).json({ error: 'The confirmation code could not be sent right now. Please try again.' })
   }
   res.json({ ok: true, sentTo: mask(body.data.email) })
 })
@@ -53,7 +54,8 @@ account.post('/recovery-email/verify', async (req, res) => {
     await setRecoveryEmail(me(res).id, r.email)
     await dropCode(me(res).id)
   } catch (e) {
-    return res.status(500).json({ error: e instanceof Error ? e.message : String(e) })
+    console.error('account.recoveryEmail.verify failed:', e)
+    return res.status(500).json({ error: 'Could not save the recovery email right now. Please try again.' })
   }
   await audit(me(res), 'account.recoveryEmail.set', me(res).email, 'ok', `Set their recovery email to ${mask(r.email)}`)
   res.json({ ok: true, recoveryEmail: r.email })
@@ -93,8 +95,9 @@ account.post('/app-passwords', async (req, res) => {
     await audit(me(res), 'account.appPassword.create', me(res).email, 'ok', `Created app password "${body.data.name}"`)
     res.json({ id: made.id, name: body.data.name, secret: made.secret })
   } catch (e) {
+    console.error('account.appPassword.create failed:', e)
     await audit(me(res), 'account.appPassword.create', me(res).email, 'failed', String(e))
-    res.status(502).json({ error: e instanceof Error ? e.message : String(e) })
+    res.status(502).json({ error: 'Could not create the app password right now. Please try again.' })
   }
 })
 

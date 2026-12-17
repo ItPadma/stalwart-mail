@@ -23,14 +23,28 @@ export const shared = Router()
 const GB = 1024 * 1024 * 1024
 const ADMINS = [ROLES.superAdmin, ROLES.admin]
 const VIEW = [ROLES.superAdmin, ROLES.admin, ROLES.helpdesk]
+const LEFT_PREFIX = 'left-'
 const Name = z
   .string()
   .trim()
   .toLowerCase()
   .regex(/^[a-z0-9]+([._-][a-z0-9]+)*$/, 'Use letters, numbers, dots or dashes')
   .max(64)
+  .refine((s) => !s.startsWith(LEFT_PREFIX), `Names cannot start with "${LEFT_PREFIX}"`)
 const New = z.object({ name: Name, description: z.string().trim().max(120).default('') })
-const Emails = z.object({ emails: z.array(z.string().trim().toLowerCase().email()).max(2000) })
+const Emails = z.object({
+  emails: z
+    .array(
+      z
+        .string()
+        .trim()
+        .toLowerCase()
+        .email()
+        .refine((e) => e.endsWith(`@${cfg.mailDomain.toLowerCase()}`), `Only @${cfg.mailDomain} addresses are allowed`)
+        .refine((e) => !e.startsWith(LEFT_PREFIX), `Deactivated ("${LEFT_PREFIX}") addresses cannot be added`),
+    )
+    .max(2000),
+})
 
 const person = (u: { id?: string; username?: string; email?: string; firstName?: string; lastName?: string }) => ({
   id: u.id!,
@@ -178,8 +192,9 @@ shared.post('/mailboxes/:name/export', requireRole(ROLES.superAdmin), async (req
   try {
     await folders(g.id) // check access now, so a missing permission shows as a clear message
   } catch (e) {
+    console.error('shared.export failed:', e)
     await audit(admin, 'shared.export', email, 'failed', String(e))
-    return res.status(502).json({ error: e instanceof Error ? e.message : String(e) })
+    return res.status(502).json({ error: 'Could not access this shared mailbox for export right now. Check the server logs.' })
   }
   res.json({ url: createExportLink({ accountId: g.id, username: name, email, admin }) })
 })
@@ -273,7 +288,7 @@ shared.post('/lists', requireRole(...ADMINS), async (req, res) => {
 shared.put('/lists/:id/recipients', requireRole(...ADMINS), async (req, res) => {
   const admin = res.locals.admin as Admin
   const parsed = Emails.safeParse(req.body)
-  if (!parsed.success) return res.status(400).json({ error: 'Send a list of valid email addresses' })
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || `Send a list of valid @${cfg.mailDomain} email addresses` })
   const list = (await listMailingLists()).find((l) => l.id === String(req.params.id))
   if (!list) return res.status(404).json({ error: 'List not found' })
   const email = `${list.name}@${cfg.mailDomain}`
@@ -291,7 +306,7 @@ shared.put('/lists/:id/recipients', requireRole(...ADMINS), async (req, res) => 
 shared.put('/lists/:id/senders', requireRole(...ADMINS), async (req, res) => {
   const admin = res.locals.admin as Admin
   const parsed = Emails.safeParse(req.body)
-  if (!parsed.success) return res.status(400).json({ error: 'Send a list of valid email addresses' })
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || `Send a list of valid @${cfg.mailDomain} email addresses` })
   const list = (await listMailingLists()).find((l) => l.id === String(req.params.id))
   if (!list) return res.status(404).json({ error: 'List not found' })
   const rule = await saveRule(list.name, { senders: [...new Set(parsed.data.emails)] })
