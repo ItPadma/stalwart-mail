@@ -15,7 +15,7 @@ All routine account management is done in **Admin › Staff** and **Admin › Sh
 | **Change mailbox size** | `⋮ › Change mailbox size` | Active staff only; sizes that would leave the mailbox ≥ 90% full are disabled |
 | **Change role** | `⋮ › Role` | Assigns one role from allowed levels and signs the user out |
 | **Manage app passwords** | `⋮ › App passwords` | View or revoke a user's mobile/Outlook app passwords |
-| **Deactivate (leaver)** | `⋮ › Deactivate` | Keeps existing mailbox as an archive; new incoming mail bounces; revokes app passwords |
+| **Deactivate (leaver)** | `⋮ › Deactivate` | Keeps existing mailbox as an archive (`left-<user>`); new incoming mail bounces; revokes app passwords and removes them from all shared mailboxes/team groups (requires confirmation checkbox) |
 | **Export mailbox** *(Super Admin)* | `⋮ › Export mailbox` | Generates a one-time `.zip` download of `.eml` files with all attachments; hand only to the authorized manager and delete afterwards |
 | **Reactivate leaver** | `⋮ › Reactivate` | Issues a new temporary password; mail sent while deactivated is lost |
 
@@ -39,6 +39,6 @@ Shared mailboxes (e.g. `sales@<domain>`) give a team a shared Inbox, Sent folder
 
 Group accounts (mailing lists such as `all-staff@<domain>`) forward mail to a list of recipients and enforce **Who can send** rules via the Stalwart MTA hook:
 1. Click **New group account**, then open **Manage**.
-2. Add **Members** (or click **Add all active staff**).
+2. Add **Members** (company `@<domain>` addresses only, or click **Add all active staff**).
 3. Set **Who can send**: choose specific approved senders or toggle *"Everyone can send"*.
 4. Unauthorized senders (including outsiders) are rejected with `550 Only company staff can send` or *"You can't send to X. Please contact your administrator."*

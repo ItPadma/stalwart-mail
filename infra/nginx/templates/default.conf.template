@@ -26,6 +26,8 @@ limit_req_status 429;
 ssl_certificate     /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
 ssl_certificate_key /etc/letsencrypt/live/${DOMAIN}/privkey.pem;
 ssl_protocols TLSv1.2 TLSv1.3;
+ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+ssl_prefer_server_ciphers off;
 server_tokens off;
 
 # Unknown names (someone typing the IP): close the connection
@@ -183,8 +185,13 @@ server {
         proxy_set_header X-Forwarded-Port 443;
     }
 
+    # Hide Keycloak's default / -> /admin/ redirect from scanners; send visitors to the mail app
+    location = / {
+        return 302 https://mail.${DOMAIN}/;
+    }
+
     # Keycloak's master-realm admin console: only from allowed IPs
-    location ~ ^/(admin|realms/master)/ {
+    location ~ ^/(admin|realms/master)(/|$) {
         include /etc/nginx/prod/admin-allow.conf;
         proxy_pass $keycloak;
         proxy_set_header Host $host;
