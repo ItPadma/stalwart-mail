@@ -57,17 +57,24 @@ Run from the repository root (replace `mail.company.test` with your staging/prod
 BASE=https://mail.company.test ./infra/scripts/authz-test.sh
 ```
 
-### Step B — Include normal-staff `403 Forbidden` checks
+### Step B — Include normal-staff `403 Forbidden` & JMAP IDOR checks
 
 1. Open the web app in a browser and sign in as a **normal staff user** (no admin/helpdesk/auditor role).
-2. Open **DevTools (`F12`) → Network**, click any request to `/admin-api/...`, and copy the JWT after `Authorization: Bearer ` in **Request Headers**.
-3. Run the script with `USER_TOKEN` (note: Keycloak access tokens expire in ~5 minutes, so run it right away):
+2. Open **DevTools (`F12`) → Network**, click any request to `/admin-api/...` or `/jmap/`, and copy the JWT after `Authorization: Bearer ` in **Request Headers**.
+3. *(Optional)* Find which Stalwart `accountId`s belong to this user so you can pick a different ID for the cross-account IDOR check:
 
 ```bash
-BASE=https://mail.company.test USER_TOKEN="<paste-jwt-here>" ./infra/scripts/authz-test.sh
+curl -sk -H "Authorization: Bearer <paste-jwt-here>" https://mail.company.test/jmap/session \
+  | grep -oE '"[a-z0-9]+":\{"name":"[^"]+"'
 ```
 
-**Expected result:** Every line prints `OK` and ends with `All authorization checks passed.`
+4. Run the script with `USER_TOKEN` (and `OTHER_ACCOUNT_ID` set to any ID **not** printed above). Keycloak access tokens expire in ~5 minutes, so run it right away:
+
+```bash
+BASE=https://mail.company.test USER_TOKEN="<paste-jwt-here>" OTHER_ACCOUNT_ID="d" ./infra/scripts/authz-test.sh
+```
+
+**Expected result:** Every line prints `OK` (including `POST /jmap/ Mailbox/get (other accountId=... blocked)`) and ends with `All authorization checks passed.`
 
 ---
 

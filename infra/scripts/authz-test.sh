@@ -7,6 +7,7 @@
 # Usage:
 #   BASE=https://mail.company.test ./infra/scripts/authz-test.sh
 #   BASE=https://mail.company.test USER_TOKEN="<staff-jwt>" ./infra/scripts/authz-test.sh
+#   BASE=https://mail.company.test USER_TOKEN="<staff-jwt>" OTHER_ACCOUNT_ID="c" ./infra/scripts/authz-test.sh
 set -euo pipefail
 
 BASE="${BASE:-https://mail.company.test}"
@@ -53,6 +54,25 @@ if [ -n "${USER_TOKEN:-}" ]; then
   for path in /staff /shared/mailboxes /quarantine /backups /archive /monitoring /audit; do
     expect 403 "GET  /admin-api$path (normal staff)" -H "Authorization: Bearer $USER_TOKEN" "$BASE/admin-api$path"
   done
+
+  # 5. JMAP cross-account IDOR check (optional, read-only): must reject another user's accountId
+  if [ -n "${OTHER_ACCOUNT_ID:-}" ]; then
+    resp="$(curl -sk -w '\n%{http_code}' -X POST \
+      -H "Authorization: Bearer $USER_TOKEN" \
+      -H "Content-Type: application/json" \
+      -d "{\"using\":[\"urn:ietf:params:jmap:core\",\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Mailbox/get\",{\"accountId\":\"$OTHER_ACCOUNT_ID\"},\"0\"]]}" \
+      "$BASE/jmap/")"
+    code="${resp##*$'\n'}"
+    body="${resp%$'\n'*}"
+    if [ "$code" = "200" ] && echo "$body" | grep -qE '"accountNotFound"|"forbidden"'; then
+      printf '  OK    POST /jmap/ Mailbox/get (other accountId=%s blocked)\n' "$OTHER_ACCOUNT_ID"
+    else
+      printf '  FAIL  POST /jmap/ Mailbox/get (other accountId=%s) -> HTTP %s: %s\n' "$OTHER_ACCOUNT_ID" "$code" "${body:0:120}"
+      fail=1
+    fi
+  else
+    echo "  NOTE  OTHER_ACCOUNT_ID not set — skipped JMAP cross-account IDOR check"
+  fi
 else
   echo "  NOTE  USER_TOKEN not set — skipped 403 normal-staff role checks"
 fi
