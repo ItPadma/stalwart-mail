@@ -6,11 +6,11 @@ This guide explains every automated and manual security check configured for **O
 
 ---
 
-## 1. Automated CI Security Checks (GitHub Actions & Dependabot)
+## 1. Automated CI Security Checks (GitHub Actions)
 
 ```text
-  Dependabot (.github/dependabot.yml)
-        │  opens weekly PRs for outdated packages
+  Your Work (optional: npm outdated / npm update locally)
+        │
         ▼
   Push / PR to master (or Monday 09:00 WIB / manual Run workflow)
         │
@@ -40,17 +40,19 @@ Runs automatically on every **push to `master`**, every **PR to `master`**, ever
 > **Why [`admin-api/Dockerfile`](../../admin-api/Dockerfile) strips `npm`, `corepack`, and `yarn`:**
 > The `node:22-alpine` base image pre-installs `npm`, `corepack`, and `yarn`, which bundle `node-tar` packages frequently flagged by Trivy. Because the running container only executes `node dist/server.js`, those package managers are removed in the same `RUN` layer right after `npm ci --omit=dev`, shrinking the attack surface and keeping `trivy-image` at 0 High/Critical CVEs.
 
-### B. Dependabot ([`.github/dependabot.yml`](../../.github/dependabot.yml))
+### B. Checking & Updating Dependencies While Working
 
-Checks for outdated dependencies every week across 3 ecosystems:
-* `/admin-api` (`npm`, max 5 open PRs) — `minor` and `patch` updates are grouped into a single PR (`groups: minor-and-patch`) to avoid PR spam, while breaking **major** updates stay in separate PRs.
-* `/frontend` (`npm`, max 5 open PRs) — same `minor-and-patch` grouping.
-* `/` (`github-actions`, max 3 open PRs) — keeps workflow actions (`actions/checkout`, `setup-node`, `gitleaks-action`) up to date.
+Instead of automatic bot pull requests, check and update dependencies on your own schedule while working locally (and `security.yml` will still alert you automatically on every push if a High/Critical CVE appears):
 
-**Weekly Dependabot workflow:**
-1. Every Dependabot PR automatically triggers all 4 jobs in `security.yml`.
-2. If a **minor/patch group PR** passes all 4 checks (green), review and merge.
-3. Keep **major version PRs** (e.g., Capacitor 7 → 9, which requires Node 24) separate until you intentionally plan the upgrade.
+```bash
+# Check outdated packages (Wanted = safe minor/patch update, Latest = major jump)
+cd admin-api && npm outdated
+cd ../frontend && npm outdated
+
+# Apply only safe minor/patch updates
+cd ../admin-api && npm update
+cd ../frontend && npm update
+```
 
 ### C. Running the CI checks locally before pushing
 

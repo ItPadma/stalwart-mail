@@ -65,13 +65,13 @@ python3 -m py_compile ../infra/backup/runner.py ../infra/office-box/cleanup.py
 
 ## Automated Security & Verification
 
-Every push/PR to `master` and a weekly Monday schedule run [`.github/workflows/security.yml`](.github/workflows/security.yml) alongside weekly [`.github/dependabot.yml`](.github/dependabot.yml) update PRs:
+Every push/PR to `master` and a weekly Monday schedule run [`.github/workflows/security.yml`](.github/workflows/security.yml):
 
 * **Secret scan (`gitleaks`):** Scans full git history (`fetch-depth: 0`) for leaked passwords, tokens, or private keys.
 * **Dependency audit (`npm audit`):** Fails on High/Critical vulnerabilities in `admin-api` and `frontend` production dependencies (`--omit=dev`).
 * **Repo & config scan (`Trivy fs`):** Scans lockfiles and configs for fixable High/Critical CVEs (skipping the offline `keycloak-theme` lockfile).
 * **Docker image scan (`Trivy image`):** Builds `admin-api/Dockerfile` (which strips `npm`/`corepack`/`yarn` from the runtime stage) and scans Alpine OS + Node runtime files.
-* **Dependabot:** Opens weekly grouped `minor-and-patch` PRs for `/admin-api`, `/frontend`, and GitHub Actions (keeping breaking major updates separate).
+* **Updating dependencies on demand:** Run `npm outdated` and `npm update` in `admin-api/` or `frontend/` whenever you're actively working on updates.
 * **Live server checks:** Use `infra/scripts/authz-test.sh` (roles + JMAP IDOR), `sslscan`, and OWASP ZAP passive baseline against your lab or live VPS.
 
 See [**Security Checks & Verification Guide**](docs/developer/security-testing.md) for the full step-by-step instructions.
