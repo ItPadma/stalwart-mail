@@ -8,22 +8,55 @@ This guide explains every automated and manual security check configured for **O
 
 ## 1. Automated CI Security Checks (GitHub Actions & Dependabot)
 
-Every push to `master`, every pull request, and a weekly Monday schedule automatically run [`.github/workflows/security.yml`](../../.github/workflows/security.yml) with 4 jobs:
+```text
+  Dependabot (.github/dependabot.yml)
+        │  opens weekly PRs for outdated packages
+        ▼
+  Push / PR to master (or Monday 09:00 WIB / manual Run workflow)
+        │
+        ▼
+  GitHub Actions (.github/workflows/security.yml)
+        ├── 1. gitleaks     → scans full git history for leaked secrets
+        ├── 2. npm audit    → checks High/Critical npm CVEs
+        ├── 3. Trivy (fs)   → scans repo lockfiles & configs
+        └── 4. Trivy (img)  → builds admin-api/Dockerfile & scans OS + Node runtime
+        │
+        ▼ (all 4 green → safe to deploy to VPS)
+  Live Server Checks (authz-test.sh + sslscan + OWASP ZAP baseline)
+        └── verifies live HTTPS, Nginx rules, 401/403 roles & JMAP IDOR
+```
 
-| Job | Tool | What it checks |
+### A. GitHub Actions Workflow ([`.github/workflows/security.yml`](../../.github/workflows/security.yml))
+
+Runs automatically on every **push to `master`**, every **PR to `master`**, every **Monday at 09:00 WIB** (`0 2 * * 1` UTC, to catch newly published CVEs even with no new commits), or manually via **Run workflow** (`workflow_dispatch`). The workflow uses least-privilege `permissions: contents: read` so it can never push changes.
+
+| Job | Tool | How it works & why |
 |---|---|---|
-| **Secret scan** | `gitleaks` | Ensures no passwords, API keys, tokens, or private keys were accidentally committed |
-| **Dependency audit** | `npm audit` | Checks `admin-api` and `frontend` production dependencies for known High/Critical CVEs |
-| **Repo & config scan** | `Trivy (fs)` | Scans repository dependencies and Docker/infra configuration for High/Critical issues |
-| **Docker image scan** | `Trivy (image)` | Builds the `admin-api` Docker image and scans both Alpine OS packages and Node runtime files |
+| **`secret-scan`** | `gitleaks` | Uses `fetch-depth: 0` to scan the **entire git history** (not just the latest commit) with GitHub's built-in `GITHUB_TOKEN`. Fails if any password, key, or token is found. |
+| **`npm-audit`** | `npm audit` | Runs `npm audit --audit-level=high` in `admin-api/`, and `npm audit --omit=dev --audit-level=high` in `frontend/` (`--omit=dev` ignores build-only dev tools that never ship to browsers). |
+| **`trivy-fs`** | `Trivy (fs)` | Runs `aquasec/trivy:latest fs /src` read-only (`:ro`) with `--severity HIGH,CRITICAL --ignore-unfixed --exit-code 1`. Skips `/src/keycloak-theme/package-lock.json` because the Keycloak theme is compiled offline once into a `.jar` and never runs Node on the server. |
+| **`trivy-image`** | `Trivy (image)` | Builds `./admin-api` (`office-email-admin-api:ci`) and scans the **built container image** (Alpine Linux OS packages + Node runtime files) with `--severity HIGH,CRITICAL --ignore-unfixed --exit-code 1`. |
 
-Additionally, [`.github/dependabot.yml`](../../.github/dependabot.yml) automatically opens weekly pull requests for `admin-api`, `frontend`, and GitHub Actions updates (grouping minor/patch updates to reduce PR noise).
+> **Why [`admin-api/Dockerfile`](../../admin-api/Dockerfile) strips `npm`, `corepack`, and `yarn`:**
+> The `node:22-alpine` base image pre-installs `npm`, `corepack`, and `yarn`, which bundle `node-tar` packages frequently flagged by Trivy. Because the running container only executes `node dist/server.js`, those package managers are removed in the same `RUN` layer right after `npm ci --omit=dev`, shrinking the attack surface and keeping `trivy-image` at 0 High/Critical CVEs.
 
-### Running the CI checks locally before pushing
+### B. Dependabot ([`.github/dependabot.yml`](../../.github/dependabot.yml))
+
+Checks for outdated dependencies every week across 3 ecosystems:
+* `/admin-api` (`npm`, max 5 open PRs) — `minor` and `patch` updates are grouped into a single PR (`groups: minor-and-patch`) to avoid PR spam, while breaking **major** updates stay in separate PRs.
+* `/frontend` (`npm`, max 5 open PRs) — same `minor-and-patch` grouping.
+* `/` (`github-actions`, max 3 open PRs) — keeps workflow actions (`actions/checkout`, `setup-node`, `gitleaks-action`) up to date.
+
+**Weekly Dependabot workflow:**
+1. Every Dependabot PR automatically triggers all 4 jobs in `security.yml`.
+2. If a **minor/patch group PR** passes all 4 checks (green), review and merge.
+3. Keep **major version PRs** (e.g., Capacitor 7 → 9, which requires Node 24) separate until you intentionally plan the upgrade.
+
+### C. Running the CI checks locally before pushing
 
 ```bash
-# 1. Production dependency audit
-cd admin-api && npm audit --omit=dev --audit-level=high
+# 1. Dependency audit
+cd admin-api && npm audit --audit-level=high
 cd ../frontend && npm audit --omit=dev --audit-level=high
 
 # 2. Build & type-check
@@ -34,9 +67,13 @@ cd ../frontend && npm run lint && npm run build
 cd ..
 docker run --rm -v "$PWD:/src:ro" aquasec/trivy:latest fs /src \
   --severity HIGH,CRITICAL --ignore-unfixed \
-  --skip-files /src/frontend/package-lock.json \
   --skip-files /src/keycloak-theme/package-lock.json \
   --exit-code 1
+
+# 4. Trivy Docker image scan (requires Docker)
+docker build -t office-email-admin-api:ci ./admin-api
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image \
+  --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 office-email-admin-api:ci
 ```
 
 ---
