@@ -90,6 +90,7 @@ Then run Option A or B using `--repo "$R"` (or directly on the office PC with `r
 
 ## Emergency Key & Lockout Recovery
 
+### Stalwart Emergency Key (Mail Server Panel)
 1. Ensure `STALWART_RECOVERY_PASSWORD` is set in `infra/.env`.
 2. Uncomment under `stalwart:` in `infra/docker-compose.prod.yml`:
    ```yaml
@@ -100,11 +101,28 @@ Then run Option A or B using `--repo "$R"` (or directly on the office PC with `r
 4. Log in at `https://mx.<domain>/admin` (or via SSH tunnel `http://127.0.0.1:8080/admin`) with `admin` (no domain) + `STALWART_RECOVERY_PASSWORD`.
 5. **Close afterwards:** comment out the two lines → `docker compose up -d stalwart && docker compose restart nginx`.
 
+### Keycloak Admin Password Recovery (Master & Staff Passwords)
+Use this if you forget the Keycloak master admin password (or all web-app Super Admin passwords):
+1. On the server (`cd ~/office-email/infra`), create a temporary bootstrap admin:
+   ```bash
+   docker compose exec -it keycloak /opt/keycloak/bin/kc.sh bootstrap-admin user
+   ```
+2. Sign in at `https://auth.<domain>/admin` (from an allowed office IP) using that temporary username and password.
+3. Reset your main admin password (**Users → Credentials → Reset password** in `master` or `company` realm).
+4. **Clean up:** delete the temporary bootstrap admin user in Keycloak (**`master` realm → Users**).
+
+### Offline Emergency Kit (Keep Off the VPS)
+Save a copy of these 4 items in a password manager (e.g., Bitwarden) and an encrypted USB in the office safe — **never only on the VPS**:
+1. `infra/.env` (database, Keycloak, Stalwart, and Office Box secrets)
+2. Your **Restic repository password** (required to unlock encrypted backups)
+3. Your **Keycloak master admin** username & password
+4. Your **Cloudflare** login (with 2FA enabled)
+
 | Lockout situation | Fix |
 |---|---|
-| Keycloak down, need Stalwart admin | Open emergency key, repair, close it |
+| Keycloak down, need Stalwart admin | Open Stalwart emergency key, repair, close it |
 | Forgot staff/admin password | Reset in **Admin › Staff** or Keycloak (`company` realm) |
-| Forgot Keycloak master admin password | Temporary `KC_BOOTSTRAP_*` env vars, reset, then remove |
+| Forgot Keycloak master admin password | Run `kc.sh bootstrap-admin user`, reset, then delete temp user |
 | Keycloak fails **and** key says *"Unknown client id"* | Run Option A (Stalwart-only restore) |
 
 ---
