@@ -1,4 +1,4 @@
-import { Archive, FileText, Folder, Inbox, Loader2, Paperclip, Send, ShieldAlert, Trash2, type LucideIcon } from 'lucide-react'
+import { Archive, Check, FileText, Folder, Inbox, Loader2, Paperclip, Send, ShieldAlert, Trash2, type LucideIcon } from 'lucide-react'
 import { Fragment, useEffect, useRef, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { EmailSummary, Mailbox } from '../types/mail'
@@ -9,6 +9,8 @@ type Props = {
   emails: EmailSummary[]
   isLoading: boolean
   selectedId?: string
+  checkedIds?: Set<string>
+  onToggleCheck?: (id: string) => void
   hrefFor: (id: string) => string
   folderFor?: (m: EmailSummary) => Mailbox | undefined // search: show which folder the email is in
   showRecipients?: boolean // Sent and Drafts: show "To: …" instead of the sender
@@ -23,7 +25,8 @@ const SHIMMER = 'animate-shimmer bg-[linear-gradient(90deg,#f3f4f6_25%,#e5e7eb_4
 
 // The list of emails (used by folders and search), grouped by date
 export default function EmailList(p: Props) {
-  const { emails, isLoading, selectedId, hrefFor, folderFor, showRecipients, actionsFor, empty, hasMore, loadingMore, onLoadMore } = p
+  const { emails, isLoading, selectedId, checkedIds, onToggleCheck, hrefFor, folderFor, showRecipients, actionsFor, empty, hasMore, loadingMore, onLoadMore } = p
+  const selecting = (checkedIds?.size ?? 0) > 0
   const sentinel = useRef<HTMLDivElement>(null)
 
   // Endless scrolling: load the next page when the bottom becomes visible
@@ -67,6 +70,7 @@ export default function EmailList(p: Props) {
       {emails.map((m, index) => {
         const unread = !m.keywords?.$seen
         const selected = selectedId === m.id
+        const checked = checkedIds?.has(m.id) ?? false
         const who = showRecipients ? (m.to?.length ? `To: ${firstName(m.to)}${m.to.length > 1 ? ` +${m.to.length - 1}` : ''}` : '(no recipient)') : firstName(m.from)
         const folder = folderFor?.(m)
         const group = dateGroup(m.receivedAt)
@@ -82,15 +86,56 @@ export default function EmailList(p: Props) {
             <div className="group relative animate-fade-up" style={{ animationDelay: `${Math.min(index, 12) * 30}ms` }}>
               <Link
                 to={hrefFor(m.id)}
+                onClick={(e) => {
+                  if (selecting && onToggleCheck) {
+                    e.preventDefault()
+                    onToggleCheck(m.id)
+                  }
+                }}
                 className={`mx-2 my-1.5 flex gap-3 rounded-xl px-3 py-3 transition-colors ${
-                  selected
-                    ? 'bg-brand-50 shadow-sm ring-1 ring-brand-200'
-                    : unread
-                      ? 'bg-white shadow-sm ring-1 ring-black/5 hover:ring-brand-200'
-                      : 'bg-gray-100/80 text-gray-600 hover:bg-white hover:shadow-sm'
+                  checked
+                    ? 'bg-brand-50 shadow-sm ring-1 ring-brand-300'
+                    : selected
+                      ? 'bg-brand-50 shadow-sm ring-1 ring-brand-200'
+                      : unread
+                        ? 'bg-white shadow-sm ring-1 ring-black/5 hover:ring-brand-200'
+                        : 'bg-gray-100/80 text-gray-600 hover:bg-white hover:shadow-sm'
                 }`}
               >
-                <Avatar name={showRecipients ? firstName(m.to ?? null) : who} />
+                {onToggleCheck ? (
+                  <button
+                    type="button"
+                    aria-label={checked ? 'Deselect email' : 'Select email'}
+                    aria-pressed={checked}
+                    onClick={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      onToggleCheck(m.id)
+                    }}
+                    className="relative h-10 w-10 shrink-0 rounded-full focus:outline-none focus:ring-2 focus:ring-brand-600"
+                  >
+                    {checked ? (
+                      <span className="flex h-10 w-10 items-center justify-center rounded-full bg-brand-800 text-white shadow-sm">
+                        <Check size={20} strokeWidth={2.5} />
+                      </span>
+                    ) : (
+                      <>
+                        <span className={selecting ? 'hidden' : 'block md:group-hover:hidden'}>
+                          <Avatar name={showRecipients ? firstName(m.to ?? null) : who} />
+                        </span>
+                        <span
+                          className={`${
+                            selecting ? 'flex' : 'hidden md:group-hover:flex'
+                          } h-10 w-10 items-center justify-center rounded-full border-2 border-gray-300 bg-white text-gray-400 hover:border-brand-600 hover:text-brand-700`}
+                        >
+                          <Check size={18} />
+                        </span>
+                      </>
+                    )}
+                  </button>
+                ) : (
+                  <Avatar name={showRecipients ? firstName(m.to ?? null) : who} />
+                )}
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="flex min-w-0 items-center gap-2">
@@ -109,7 +154,7 @@ export default function EmailList(p: Props) {
                   </div>
                 </div>
               </Link>
-              {actionsFor && (
+              {actionsFor && !selecting && (
                 <div className="absolute right-5 top-3.5 hidden items-center gap-0.5 rounded-full bg-white p-0.5 shadow-md ring-1 ring-black/5 md:group-hover:flex">
                   {actionsFor(m)}
                 </div>

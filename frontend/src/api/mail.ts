@@ -97,12 +97,32 @@ export function createMailApi(getToken: () => string, session: Session, accountI
       await call([['Email/set', { accountId, update: { [id]: { 'keywords/$seen': seen ? true : null } } }, 's']])
     },
 
+    async setSeenMany(ids: string[], seen: boolean) {
+      for (let i = 0; i < ids.length; i += 100) {
+        const update = Object.fromEntries(ids.slice(i, i + 100).map((id) => [id, { 'keywords/$seen': seen ? true : null }]))
+        await call([['Email/set', { accountId, update }, 's']])
+      }
+    },
+
     async move(id: string, mailboxId: string) {
       await call([['Email/set', { accountId, update: { [id]: { mailboxIds: { [mailboxId]: true } } } }, 'm']])
     },
 
+    async moveMany(ids: string[], mailboxId: string) {
+      for (let i = 0; i < ids.length; i += 100) {
+        const update = Object.fromEntries(ids.slice(i, i + 100).map((id) => [id, { mailboxIds: { [mailboxId]: true } }]))
+        await call([['Email/set', { accountId, update }, 'm']])
+      }
+    },
+
     async destroy(id: string) {
       await call([['Email/set', { accountId, destroy: [id] }, 'd']])
+    },
+
+    async destroyMany(ids: string[]) {
+      for (let i = 0; i < ids.length; i += 100) {
+        await call([['Email/set', { accountId, destroy: ids.slice(i, i + 100) }, 'd']])
+      }
     },
 
     // Permanently delete every email in one folder (used for "Empty now" in Trash / Spam)
