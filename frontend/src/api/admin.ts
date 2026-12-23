@@ -386,6 +386,35 @@ export const adminApi = {
   teamCalendarsOff: (token: string) => request<{ off: string[] }>(token, '/calendar/teams'),
   setTeamCalendar: (token: string, name: string, enabled: boolean) =>
     request<{ ok: true }>(token, `/calendar/admin/teams/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
+  saveTerms: (token: string, doc: { title: string; content: string }) =>
+    request<TermsDoc>(token, '/terms', { method: 'PUT', body: JSON.stringify(doc) }),
+  meetToken: (token: string, room: string, title?: string) =>
+    request<{ jwt: string | null; name: string; email: string }>(token, '/meet/token', { method: 'POST', body: JSON.stringify({ room, ...(title ? { title } : {}) }) }),
+  listMeetRooms: (token: string, scope: 'mine' | 'all' = 'mine') =>
+    request<{ rooms: MeetRoom[] }>(token, `/meet/rooms?scope=${scope}`),
+  createMeetRoom: (token: string, title?: string) =>
+    request<{ room: MeetRoom }>(token, '/meet/rooms', { method: 'POST', body: JSON.stringify(title ? { title } : {}) }),
+  joinMeetRoom: (token: string, room: string) =>
+    request<{ room: MeetRoom }>(token, `/meet/rooms/${encodeURIComponent(room)}/join`, { method: 'POST' }),
+  endMeetRoom: (token: string, room: string) =>
+    request<{ room: MeetRoom }>(token, `/meet/rooms/${encodeURIComponent(room)}/end`, { method: 'POST' }),
+  leaveMeetRoom: (token: string, room: string) =>
+    request<{ ok: true; ended?: boolean }>(token, `/meet/rooms/${encodeURIComponent(room)}/leave`, { method: 'POST' }),
+  deleteMeetRoom: (token: string, room: string) =>
+    request<{ ok: true; mode: 'deleted' | 'hidden' }>(token, `/meet/rooms/${encodeURIComponent(room)}`, { method: 'DELETE' }),
+  saveMeetBranding: (token: string, body: { enabled: boolean; opacity: number; position: WatermarkPosition; sizePx: number; limits: MeetLimits }) =>
+    request<MeetBranding>(token, '/meet/branding', { method: 'PUT', body: JSON.stringify(body) }),
+  uploadMeetWatermark: async (token: string, file: File): Promise<MeetBranding> => {
+    const r = await fetch(`${API_BASE}/admin-api/meet/branding/image`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': file.type || 'application/octet-stream' },
+      body: file,
+    })
+    const body = await r.json().catch(() => ({}))
+    if (!r.ok) throw new Error(body.error ?? `Upload failed (${r.status})`)
+    return body as MeetBranding
+  },
+  deleteMeetWatermark: (token: string) => request<MeetBranding>(token, '/meet/branding/image', { method: 'DELETE' }),
 }
 
 
@@ -409,9 +438,48 @@ async function publicRequest<T>(path: string, init?: RequestInit): Promise<T> {
   if (!r.ok) throw new Error(body.error ?? `Server: ${r.status} ${r.statusText}`)
   return body as T
 }
+export type WatermarkPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
+export type MeetResolution = 360 | 480 | 720 | 1080
+export type MeetLimits = {
+  limitVideoStreams: boolean
+  channelLastN: number
+  autoMuteAudio: boolean
+  startAudioMuted: number
+  autoMuteVideo: boolean
+  startVideoMuted: number
+  resolution: MeetResolution
+  enableSimulcast: boolean
+  enablePrejoin: boolean
+  requireApproval: boolean
+  requirePasscode: boolean
+  retryDelaySec: number
+  reconnectTimeoutSec: number
+}
+export type MeetBranding = { enabled: boolean; opacity: number; position: WatermarkPosition; sizePx: number; hasCustomImage: boolean; limits: MeetLimits; updatedAt: string | null }
+export type MeetRoom = {
+  room: string
+  title: string
+  passcode: string | null
+  creatorEmail: string
+  creatorName: string
+  status: 'active' | 'ended'
+  createdAt: string
+  lastJoinedAt: string
+  endedAt: string | null
+  endedBy: string | null
+  participantCount: number
+  isCreator: boolean
+  isLastModerator: boolean
+  canEnd: boolean
+  canLeave: boolean
+  canDelete: boolean
+}
+export type TermsDoc = { title: string; content: string; updatedAt: string | null }
 export type ForgotResult = { status: 'accepted' } | { status: 'sent'; sentTo: string } | { status: 'no-recovery' | 'not-found' | 'disabled' }
 export const publicApi = {
   forgot: (login: string) => publicRequest<ForgotResult>('/forgot', { method: 'POST', body: JSON.stringify({ login }) }),
   checkReset: (token: string) => publicRequest<{ valid: boolean }>(`/reset/${encodeURIComponent(token)}`),
   reset: (token: string, password: string) => publicRequest<{ ok: true; username: string }>('/reset', { method: 'POST', body: JSON.stringify({ token, password }) }),
+  terms: () => publicRequest<TermsDoc>('/terms'),
+  meetBranding: () => publicRequest<MeetBranding>('/meet-branding'),
 }

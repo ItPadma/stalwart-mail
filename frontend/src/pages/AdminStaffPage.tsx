@@ -240,7 +240,7 @@ export default function AdminStaffPage() {
             onSubmit={(e) => {
               e.preventDefault()
               const email = recovery.email.trim()
-              void run(() => adminApi.setStaffRecoveryEmail(token.current, recovery.person.id, email || null), email ? 'Recovery email saved' : 'Recovery email removed').then((ok) => ok && setRecovery(null))
+              void run(() => adminApi.setStaffRecoveryEmail(token.current, recovery.person.id, email || null), email ? 'Saved' : 'Recovery email removed').then((ok) => ok && setRecovery(null))
             }}
           >
             <p className="text-sm text-gray-600">

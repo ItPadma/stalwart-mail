@@ -82,7 +82,7 @@ export default function AccountSecurityPage() {
     void step(async () => {
       await adminApi.verifyRecoveryCode(token.current, code.trim())
       await qc.invalidateQueries({ queryKey: ['account', 'security'] })
-      notify('Recovery email saved')
+      notify('Saved')
       reset()
     })
   }

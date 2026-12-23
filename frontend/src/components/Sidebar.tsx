@@ -1,4 +1,4 @@
-import { Activity, Archive, CalendarDays, CalendarHeart, Cloud, DatabaseBackup, FileClock, FileText, Folder, Inbox, Pencil, Send, ShieldAlert, Trash2, User, Users, UsersRound, type LucideIcon } from 'lucide-react'
+import { Activity, Archive, CalendarDays, CalendarHeart, Cloud, DatabaseBackup, FileClock, FileText, Folder, Inbox, Pencil, ScrollText, Send, ShieldAlert, Trash2, User, Users, UsersRound, Video, type LucideIcon } from 'lucide-react'
 import { NavLink, useNavigate } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useAuth } from 'react-oidc-context'
@@ -21,6 +21,7 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const isAdmin = useIsAdmin()
   const roles = useRoles()
   const canSeeBackups = roles.includes('mail-super-admin') || roles.includes('mail-admin')
+  const canSeeTerms = roles.includes('mail-super-admin')
   const canSeeAudit = roles.includes('mail-super-admin') || roles.includes('mail-auditor')
   const canSeeMonitoring = ['mail-super-admin', 'mail-admin', 'mail-monitoring'].some((r) => roles.includes(r))
 
@@ -40,6 +41,10 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       <NavLink to="/calendar" onClick={onNavigate} className={linkClass}>
         <CalendarDays size={18} className="shrink-0" />
         <span className="flex-1 truncate">Calendar</span>
+      </NavLink>
+      <NavLink to="/meet" onClick={onNavigate} className={linkClass}>
+        <Video size={18} className="shrink-0" />
+        <span className="flex-1 truncate">Meet</span>
       </NavLink>
       <div className="my-2 border-t border-gray-200" />
       {mailboxes.filter(shown).map((m) => (
@@ -95,6 +100,18 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             <NavLink to="/admin/audit" onClick={onNavigate} className={wrapLinkClass}>
               <FileClock size={18} className="mt-0.5 shrink-0" />
               <span className="flex-1 leading-snug">Audit log</span>
+            </NavLink>
+          )}
+          {canSeeTerms && (
+            <NavLink to="/admin/meet" onClick={onNavigate} className={wrapLinkClass}>
+              <Video size={18} className="mt-0.5 shrink-0" />
+              <span className="flex-1 leading-snug">Meet settings</span>
+            </NavLink>
+          )}
+          {canSeeTerms && (
+            <NavLink to="/admin/terms" onClick={onNavigate} className={wrapLinkClass}>
+              <ScrollText size={18} className="mt-0.5 shrink-0" />
+              <span className="flex-1 leading-snug">Terms &amp; Conditions</span>
             </NavLink>
           )}
         </>

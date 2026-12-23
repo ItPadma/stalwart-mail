@@ -88,7 +88,7 @@ export default function AdminHolidaysPage() {
       await adminApi.saveHolidays(token.current, year, draft.map((h) => ({ ...h, name: h.name.trim(), moves: !!h.moves })))
       await qc.invalidateQueries({ queryKey: ['admin', 'holidays', year] })
       await qc.invalidateQueries({ queryKey: ['calendar', 'holidays'] })
-      notify(`Holidays ${year} saved`)
+      notify('Saved')
     } catch (e) {
       fail(e)
     } finally {

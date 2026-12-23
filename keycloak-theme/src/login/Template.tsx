@@ -19,12 +19,12 @@ const ALERT_STYLE: Record<string, string> = {
     info: "border-brand-200 bg-brand-50 text-brand-900"
 };
 
-// The mail app's "Forgot password" page: MAIL_WEB_URL (set on the Keycloak container from infra/.env),
-// else mail.<same domain as this login page>
-function forgotPasswordUrl(webUrl?: string) {
-    if (webUrl && /^https?:\/\//.test(webUrl)) return new URL("/forgot-password", webUrl).toString();
+// Public pages in the mail app (Forgot password, Terms): MAIL_WEB_URL (set on the Keycloak container
+// from infra/.env), else mail.<same domain as this login page>
+function webAppUrl(path: string, webUrl?: string) {
+    if (webUrl && /^https?:\/\//.test(webUrl)) return new URL(path, webUrl).toString();
     const host = window.location.hostname.replace(/^auth\./, "mail.");
-    return `${window.location.protocol}//${host}/forgot-password`;
+    return `${window.location.protocol}//${host}${path}`;
 }
 
 export default function Template(props: TemplateProps<KcContext, I18n>) {
@@ -128,9 +128,23 @@ export default function Template(props: TemplateProps<KcContext, I18n>) {
                     {/* Our own "Forgot password?" (the reset link goes to the person's recovery email, not the work
                         mailbox they can't open). The web app lives at mail.<domain>, the login page at auth.<domain>. */}
                     {kcContext.pageId === "login.ftl" && (
-                        <p className="mt-4 text-center text-sm">
-                            <a href={forgotPasswordUrl((kcContext.properties as Record<string, string | undefined>).MAIL_WEB_URL)}>Forgot password?</a>
-                        </p>
+                        <div className="mt-4 space-y-2 text-center">
+                            <p className="text-sm">
+                                <a href={webAppUrl("/forgot-password", (kcContext.properties as Record<string, string | undefined>).MAIL_WEB_URL)}>
+                                    Forgot password?
+                                </a>
+                            </p>
+                            <p className="text-xs text-gray-500">
+                                By continuing, you agree to our{" "}
+                                <a
+                                    href={webAppUrl("/terms", (kcContext.properties as Record<string, string | undefined>).MAIL_WEB_URL)}
+                                    className="text-brand-800 hover:underline"
+                                >
+                                    Terms &amp; Conditions
+                                </a>
+                                .
+                            </p>
+                        </div>
                     )}
 
                     {auth !== undefined && auth.showTryAnotherWayLink && (

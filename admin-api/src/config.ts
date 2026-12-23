@@ -55,6 +55,9 @@ export const cfg = {
   monitorDisks: process.env.MONITOR_DISKS ?? 'Mail data=/data,Backups=/backup', // label=path inside this container
   postgresHost: process.env.POSTGRES_HOST ?? 'postgres',
   nginxHost: process.env.NGINX_HOST ?? 'nginx',
+  // Jitsi Meet JWT (when JITSI_JWT_SECRET is set, logged-in staff automatically join as Host/Moderator)
+  jitsiAppId: process.env.JITSI_APP_ID ?? 'office-email',
+  jitsiJwtSecret: process.env.JITSI_JWT_SECRET ?? '',
 }
 
 // Who may do what (Keycloak realm roles)

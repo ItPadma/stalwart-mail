@@ -1,12 +1,13 @@
 // New / edit event. Times are typed in the viewer's time zone and saved with that zone.
 import { useQueryClient } from '@tanstack/react-query'
-import { X } from 'lucide-react'
+import { Check, Copy, Video, X } from 'lucide-react'
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { calendarApi, createEvent, guestsOf, locationOf, mailOf, P, updateEvent, type Alert, type CalAccount, type CalEvent, type Calendar, type Occurrence, type Participant } from '../../api/calendar'
 import type { Session } from '../../api/jmap'
 import { addDays, addMinutes, addMonths, dateKey, DAY_MS, fromWall, fmtRange, fmtTime, localString, parseDuration, parseLocal, timeKey, toDuration, toWall, zoneShort } from '../../utils/calendarTime'
 import { isValidAddress } from '../../utils/format'
+import { extractMeetingUrl, newMeetingUrl } from '../../utils/meet'
 import Dialog from '../Dialog'
 import Switch from '../Switch'
 import { accessOf } from './rules'
@@ -79,6 +80,8 @@ function Form({ start, accounts, calendars, session, me, zone, getToken, onClose
   const [until, setUntil] = useState(ev?.[P.lastDate] ? String(ev[P.lastDate]) : rule?.until ? rule.until.slice(0, 10) : dateKey(addDays(init.s, 90)))
   const [count, setCount] = useState(rule?.count ?? 10)
   const [location, setLocation] = useState(ev ? locationOf(ev) : '')
+  const [copiedLink, setCopiedLink] = useState(false)
+  const meetLink = extractMeetingUrl(location)
   const [description, setDescription] = useState(ev?.description ?? '')
   const [guests, setGuests] = useState<string[]>(ev ? guestsOf(ev).map(([, p]) => (p.email ?? p.calendarAddress?.replace(/^mailto:/i, '') ?? '').toLowerCase()).filter(Boolean) : [])
   const [guestText, setGuestText] = useState('')
@@ -350,7 +353,43 @@ function Form({ start, accounts, calendars, session, me, zone, getToken, onClose
       )}
       {editing?.event.recurrenceRules?.length ? <p className="rounded-xl bg-amber-50 p-2.5 text-xs text-amber-900">This is a repeating event: changes apply to every time it happens.</p> : null}
 
-      <input className={field} placeholder="Location or video call link (optional)" value={location} onChange={(x) => setLocation(x.target.value)} maxLength={300} />
+      <div className="space-y-1.5">
+        <input className={field} placeholder="Location or video call link (optional)" value={location} onChange={(x) => setLocation(x.target.value)} maxLength={300} />
+        {meetLink ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-50 px-2.5 py-1 font-medium text-brand-800">
+              <Video size={14} /> Video meeting ready
+            </span>
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-gray-600 hover:bg-gray-100"
+              onClick={() => {
+                void navigator.clipboard?.writeText(meetLink)
+                setCopiedLink(true)
+                setTimeout(() => setCopiedLink(false), 1800)
+              }}
+            >
+              {copiedLink ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+              {copiedLink ? 'Copied' : 'Copy link'}
+            </button>
+            <button
+              type="button"
+              className="rounded-full px-2.5 py-1 text-gray-500 hover:bg-gray-100 hover:text-red-600"
+              onClick={() => setLocation((cur) => cur.replace(meetLink, '').trim())}
+            >
+              Remove
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 rounded-full bg-brand-50 px-3 py-1.5 text-xs font-medium text-brand-800 hover:bg-brand-100"
+            onClick={() => setLocation((cur) => (cur.trim() ? `${cur.trim()} · ${newMeetingUrl()}` : newMeetingUrl()))}
+          >
+            <Video size={14} /> Add video meeting (Jitsi)
+          </button>
+        )}
+      </div>
       <textarea className={`${field} min-h-20`} placeholder="Description (optional)" value={description} onChange={(x) => setDescription(x.target.value)} maxLength={5000} />
 
       <div>

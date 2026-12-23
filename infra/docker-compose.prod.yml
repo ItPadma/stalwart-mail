@@ -58,7 +58,7 @@ services:
       - stalwart-data:/var/lib/stalwart
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+    image: quay.io/keycloak/keycloak:26.8.4@sha256:787cf57bff6f1b363a17e15bb87e08b9807159c67c22dc643cf794b740157504
     command: ["start", "--import-realm"]   # imports keycloak/import/*.json only if the realm does not exist yet
     restart: unless-stopped
     volumes:
@@ -107,6 +107,7 @@ services:
       # NOT here on purpose (laptop only): ALLOW_INTERNAL_RECOVERY, ARCHIVE_AFTER_DAYS, NODE_EXTRA_CA_CERTS
     volumes:
       - admin-audit:/data                          # audit log, sender rules, quarantine, monitoring
+      - ../frontend/src/config.ts:/app/frontend-config.ts:ro
       - ./backup:/backup                            # backup settings + status (Admin › Backups)
       - archive:/archive-locations                  # the built-in "Local" archive location
       - ${BACKUP_DIR}:/watch/backups:ro             # only to show free space on the Monitoring page

@@ -2,6 +2,7 @@
 import { Capacitor } from '@capacitor/core'
 
 export const OWN_DOMAIN = 'company.test'
+export const MEET_URL = `https://meet.${OWN_DOMAIN}`
 
 // In a browser, API/JMAP calls use the same origin (''). Inside the Android APK (Capacitor),
 // the UI is bundled at https://localhost so API calls target https://mail.<OWN_DOMAIN>.

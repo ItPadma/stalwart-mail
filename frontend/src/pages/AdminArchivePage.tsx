@@ -113,13 +113,13 @@ export default function AdminArchivePage() {
                 }}
                 onStop={() => act(() => adminApi.stopArchive(getToken()), 'Stopping the archive…')} />
               <SearchCard data={data} getToken={getToken} />
-              {isSuper && <SettingsCard data={data} busy={busy} onSave={(next, changes) => setReview({ title: 'Change the archive settings?', changes, check: 'I understand.', confirmText: 'Save settings', run: () => act(() => adminApi.saveArchiveSettings(getToken(), next), 'Archive settings saved') })} />}
+              {isSuper && <SettingsCard data={data} busy={busy} onSave={(next, changes) => setReview({ title: 'Change the archive settings?', changes, check: 'I understand.', confirmText: 'Save settings', run: () => act(() => adminApi.saveArchiveSettings(getToken(), next), 'Saved') })} />}
               {isSuper && (
                 <LocationsCard
                   data={data}
                   busy={busy}
                   onAdd={(name, path) => act(() => adminApi.addArchiveLocation(getToken(), name, path), `Location "${name}" added`)}
-                  onEdit={(id, name, path) => act(() => adminApi.editArchiveLocation(getToken(), id, name, path), `Location "${name}" saved`)}
+                  onEdit={(id, name, path) => act(() => adminApi.editArchiveLocation(getToken(), id, name, path), 'Saved')}
                   onRemove={async (l) => {
                     if (await confirm({ title: `Remove location "${l.name}"?`, message: 'It is taken off the list. The folder is left in place. Only a location without archived mail can be removed.', confirmText: 'Remove', danger: true }))
                       await act(() => adminApi.removeArchiveLocation(getToken(), l.id), `Location "${l.name}" removed`)

@@ -1,0 +1,102 @@
+# Optional Jitsi Meet overlay for local development (https://meet.company.test).
+# Start with:  cd infra && docker compose -f docker-compose.yml -f docker-compose.jitsi.yml up -d
+# Stop Jitsi:  cd infra && docker compose -f docker-compose.yml -f docker-compose.jitsi.yml stop jitsi-web jitsi-prosody jitsi-jicofo jitsi-jvb
+services:
+  jitsi-web:
+    image: jitsi/web:stable
+    restart: unless-stopped
+    volumes:
+      - ../frontend/public/logo.svg:/usr/share/jitsi-meet/images/watermark.svg:ro
+      - ../frontend/public/logo.svg:/usr/share/jitsi-meet/images/favicon.svg:ro
+      - ./jitsi/custom-interface_config.js:/config/custom-interface_config.js:ro
+    environment:
+      PUBLIC_URL: https://meet.company.test
+      XMPP_SERVER: jitsi-prosody
+      XMPP_DOMAIN: meet.jitsi
+      XMPP_AUTH_DOMAIN: auth.meet.jitsi
+      XMPP_MUC_DOMAIN: muc.meet.jitsi
+      XMPP_INTERNAL_MUC_DOMAIN: internal-muc.meet.jitsi
+      XMPP_GUEST_DOMAIN: guest.meet.jitsi
+      XMPP_BOSH_URL_BASE: http://jitsi-prosody:5280
+      ENABLE_XMPP_WEBSOCKET: "1"
+      ENABLE_AUTH: "1"
+      AUTH_TYPE: jwt
+      ENABLE_GUESTS: "1"
+      ENABLE_LOBBY: "1"
+      ENABLE_PREJOIN_PAGE: "1"
+      ENABLE_WELCOME_PAGE: "1"
+      ENABLE_CLOSE_PAGE: "1"
+      DISABLE_HTTPS: "1"
+      ENABLE_HTTP_REDIRECT: "0"
+      DISABLE_DEEP_LINKING: "1"
+      TZ: Asia/Jakarta
+    depends_on:
+      - jitsi-prosody
+
+  jitsi-prosody:
+    image: jitsi/prosody:stable
+    restart: unless-stopped
+    environment:
+      PUBLIC_URL: https://meet.company.test
+      XMPP_DOMAIN: meet.jitsi
+      XMPP_AUTH_DOMAIN: auth.meet.jitsi
+      XMPP_MUC_DOMAIN: muc.meet.jitsi
+      XMPP_INTERNAL_MUC_DOMAIN: internal-muc.meet.jitsi
+      XMPP_GUEST_DOMAIN: guest.meet.jitsi
+      XMPP_LOBBY_MUC_DOMAIN: lobby.meet.jitsi
+      JICOFO_AUTH_PASSWORD: ${JICOFO_AUTH_PASSWORD:-local-jicofo-dev-pass}
+      JVB_AUTH_PASSWORD: ${JVB_AUTH_PASSWORD:-local-jvb-dev-pass}
+      ENABLE_AUTH: "1"
+      AUTH_TYPE: jwt
+      JWT_APP_ID: ${JITSI_APP_ID:-office-email}
+      JWT_APP_SECRET: ${JITSI_JWT_SECRET:-local-jitsi-jwt-secret-change-in-prod}
+      JWT_ACCEPTED_ISSUERS: ${JITSI_APP_ID:-office-email}
+      JWT_ACCEPTED_AUDIENCES: jitsi
+      ENABLE_GUESTS: "1"
+      ENABLE_LOBBY: "1"
+      ENABLE_AUTO_OWNER: "0"
+      XMPP_MUC_MODULES: "token_affiliation,token_lobby_bypass"
+      ENABLE_XMPP_WEBSOCKET: "1"
+      TZ: Asia/Jakarta
+    networks:
+      default:
+        aliases:
+          - xmpp.meet.jitsi
+
+  jitsi-jicofo:
+    image: jitsi/jicofo:stable
+    restart: unless-stopped
+    environment:
+      XMPP_SERVER: jitsi-prosody
+      XMPP_DOMAIN: meet.jitsi
+      XMPP_AUTH_DOMAIN: auth.meet.jitsi
+      XMPP_MUC_DOMAIN: muc.meet.jitsi
+      XMPP_INTERNAL_MUC_DOMAIN: internal-muc.meet.jitsi
+      JICOFO_AUTH_PASSWORD: ${JICOFO_AUTH_PASSWORD:-local-jicofo-dev-pass}
+      # Prosody (token_affiliation + restrict_room_creation) is the single source of truth for JWT roles;
+      # disabling Jicofo's blanket JWT auth prevents Jicofo from promoting moderator:false guest JWTs to [M].
+      ENABLE_AUTH: "0"
+      ENABLE_LOBBY: "1"
+      ENABLE_AUTO_OWNER: "0"
+      TZ: Asia/Jakarta
+    depends_on:
+      - jitsi-prosody
+
+  jitsi-jvb:
+    image: jitsi/jvb:stable
+    restart: unless-stopped
+    ports:
+      - "10000:10000/udp"
+    environment:
+      XMPP_SERVER: jitsi-prosody
+      XMPP_DOMAIN: meet.jitsi
+      XMPP_AUTH_DOMAIN: auth.meet.jitsi
+      XMPP_INTERNAL_MUC_DOMAIN: internal-muc.meet.jitsi
+      JVB_AUTH_PASSWORD: ${JVB_AUTH_PASSWORD:-local-jvb-dev-pass}
+      JVB_PORT: "10000"
+      JVB_ADVERTISE_IPS: ${JITSI_PUBLIC_IP:-127.0.0.1}
+      ENABLE_COLIBRI_WEBSOCKET: "1"
+      PUBLIC_URL: https://meet.company.test
+      TZ: Asia/Jakarta
+    depends_on:
+      - jitsi-prosody

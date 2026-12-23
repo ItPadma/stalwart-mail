@@ -17,11 +17,15 @@ import AdminQuarantinePage from './pages/AdminQuarantinePage'
 import AdminSharedPage from './pages/AdminSharedPage'
 import AdminStaffPage from './pages/AdminStaffPage'
 import AdminHolidaysPage from './pages/AdminHolidaysPage'
+import AdminMeetPage from './pages/AdminMeetPage'
+import AdminTermsPage from './pages/AdminTermsPage'
 import CalendarPage from './pages/CalendarPage'
 import ComposePage from './pages/ComposePage'
 import MailPage from './pages/MailPage'
+import MeetPage from './pages/MeetPage'
 import SearchPage from './pages/SearchPage'
 import { ForgotPasswordPage, ResetPasswordPage } from './pages/PasswordPages'
+import TermsPage from './pages/TermsPage'
 
 // Blue screen with the logo, used while signing in (looks like the login page)
 function BrandScreen({ children }: { children: ReactNode }) {
@@ -38,8 +42,8 @@ function BrandScreen({ children }: { children: ReactNode }) {
 
 export const RETURN_KEY = 'login.return-to' // read back in auth/oidc.ts after the login
 
-// Pages that work without signing in (the person can't sign in: forgot password)
-const PUBLIC = ['/forgot-password', '/reset-password']
+// Pages that work without signing in (forgot password & terms)
+const PUBLIC = ['/forgot-password', '/reset-password', '/terms']
 
 export default function App() {
   const auth = useAuth()
@@ -76,6 +80,7 @@ export default function App() {
       <Routes>
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/terms" element={<TermsPage />} />
       </Routes>
     )
   }
@@ -111,6 +116,7 @@ export default function App() {
         <Route path="/search/:emailId" element={<SearchPage />} />
         <Route path="/compose" element={<ComposePage />} />
         <Route path="/calendar" element={<CalendarPage />} />
+        <Route path="/meet" element={<MeetPage />} />
         <Route path="/admin/holidays" element={<AdminHolidaysPage />} />
         <Route path="/admin/staff" element={<AdminStaffPage />} />
         <Route path="/admin/shared" element={<AdminSharedPage />} />
@@ -118,6 +124,8 @@ export default function App() {
         <Route path="/admin/backups" element={<AdminBackupsPage />} />
         <Route path="/admin/archive" element={<AdminArchivePage />} />
         <Route path="/admin/audit" element={<AdminAuditPage />} />
+        <Route path="/admin/meet" element={<AdminMeetPage />} />
+        <Route path="/admin/terms" element={<AdminTermsPage />} />
         <Route path="/admin/monitoring" element={<AdminMonitoringPage />} />
         <Route path="/settings/security" element={<AccountSecurityPage />} />
         <Route path="*" element={<Navigate to="/mail/inbox" replace />} />

@@ -13,6 +13,8 @@ import { startMonitor } from './monitor.js'
 import { shared } from './routes/shared.js'
 import { staff } from './routes/staff.js'
 import { password } from './routes/password.js'
+import { adminTerms, publicTerms } from './routes/terms.js'
+import { adminMeet, publicMeet } from './routes/meet.js'
 import { account } from './routes/account.js'
 import { archive, downloadArchiveExport } from './routes/archive.js'
 import { officebox } from './routes/officebox.js'
@@ -37,8 +39,10 @@ app.get('/admin-api/archive-export/:token', downloadArchiveExport) // Admin › 
 
 // (/admin-api/mta-hook above: Stalwart asks here about senders and scans; protected by MTA_HOOK_SECRET)
 
-// Forgot password: no login (the person can't sign in); rate-limited, never says whether an account exists
+// Forgot password, Terms & Meet branding: no login needed
 app.use('/admin-api/public', password)
+app.use('/admin-api/public', publicTerms)
+app.use('/admin-api/public', publicMeet)
 app.use('/admin-api/officebox', officebox) // the office PC's cleanup (OFFICEBOX_TOKEN, no Keycloak)
 
 // Everything else needs a valid admin login
@@ -57,6 +61,8 @@ api.use('/audit', auditLog)
 api.use('/monitoring', monitoring)
 api.use('/archive', archive)
 api.use('/calendar', calendar) // any signed-in person (holidays, team switches); admin parts check roles
+api.use('/terms', adminTerms) // Super Admin: edit Terms & Agreement live
+api.use('/meet', adminMeet) // Jitsi Host JWT (all staff) + watermark branding (Super Admin)
 app.use('/admin-api', api)
 
 // Errors: log full details server-side, send a generic message to clients

@@ -1,11 +1,12 @@
 // Click on an event: details, answer an invitation, edit, delete.
 import { useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Bell, CalendarDays, Clock, Mail, MapPin, Repeat, Users, X, XCircle } from 'lucide-react'
+import { AlertTriangle, Bell, CalendarDays, Check, Clock, Copy, Mail, MapPin, Repeat, Users, Video, X, XCircle } from 'lucide-react'
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { calendarApi, destroyEvent, guestsOf, locationOf, mailOf, meIn, organizerOf, P, updateEvent, type CalAccount, type Occurrence } from '../../api/calendar'
 import type { Session } from '../../api/jmap'
 import { fmtRange, zoneShort } from '../../utils/calendarTime'
+import { extractMeetingUrl, openMeetingWithAuth } from '../../utils/meet'
 import Dialog from '../Dialog'
 import { accessOf, colourOf, STATUS_TEXT } from './rules'
 
@@ -63,7 +64,9 @@ function Body({ occ, all, accounts, session, me, zone, getToken, onClose, onEdit
     e.uid && org ? calendarApi.notifyInvite(getToken(), { uid: e.uid, replyTo: org.email, answer }).catch(() => {}) : Promise.resolve()
   const [understood, setUnderstood] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [copiedLink, setCopiedLink] = useState(false)
   const loc = locationOf(e)
+  const meetUrl = extractMeetingUrl(loc)
   const alerts = Object.values(e.alerts ?? {})
   const clashes = access.kind === 'invited' ? all.filter((o) => o.key !== occ.key && o.event.status !== 'cancelled' && !o.allDay && !occ.allDay && o.startUtc < occ.endUtc && o.endUtc > occ.startUtc) : []
   const series = !!e.recurrenceRules?.length
@@ -169,6 +172,29 @@ function Body({ occ, all, accounts, session, me, zone, getToken, onClose, onEdit
           <span className={`inline-block h-2.5 w-2.5 rounded-full ${c.dot}`} />
           <span>{occ.account.personal ? 'My calendar' : `${occ.account.label} (team)`}</span>
         </div>
+        {meetUrl && !cancelled && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => void openMeetingWithAuth(meetUrl, getToken(), e.title || undefined).catch(onError)}
+              className="inline-flex items-center gap-2 rounded-full bg-brand-800 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-brand-900"
+            >
+              <Video size={16} /> Join video call
+            </button>
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50"
+              onClick={() => {
+                void navigator.clipboard?.writeText(meetUrl)
+                setCopiedLink(true)
+                setTimeout(() => setCopiedLink(false), 1800)
+              }}
+            >
+              {copiedLink ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
+              {copiedLink ? 'Copied' : 'Copy link'}
+            </button>
+          </div>
+        )}
         {loc && (
           <div className="flex gap-2">
             <MapPin size={16} className="mt-0.5 shrink-0 text-gray-400" />

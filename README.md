@@ -13,6 +13,7 @@ Plain-language guides for everyday email and calendar use:
 - [**Getting Started & Account Security**](docs/user-guide/getting-started.md) — First sign-in, recovery email, forgot password, lockouts, and phone/Outlook app passwords
 - [**Email Guide**](docs/user-guide/email.md) — Reading, searching, sending email, attachment & virus scan rules (`.xlsm` / ClamAV), and shared mailboxes
 - [**Calendar Guide**](docs/user-guide/calendar.md) — Creating meetings, invitations & RSVPs, team calendars, holidays, and time zones
+- [**Terms & Conditions (Sample)**](docs/user-guide/terms-and-acceptable-use.md) — Internal staff email, mobile app, quarantine, archiving, offboarding, and video meeting policy template
 
 ### 2. Admin Guide (By Admin Sidebar Sub-Menu)
 Step-by-step operations for IT admins, helpdesk, monitoring, and auditors:

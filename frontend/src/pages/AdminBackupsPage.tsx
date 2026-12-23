@@ -338,7 +338,7 @@ export default function AdminBackupsPage() {
                   changes: [...changes, ...(archiveInfo?.settings.active ? overlapLines(archiveInfo.settings.runAt, next.schedule) : [])],
                   check: 'I understand the consequences.',
                   confirmText: 'Save schedule',
-                  run: () => saveSettings(next, 'Schedule saved'),
+                  run: () => saveSettings(next, 'Saved'),
                 })
               } />}
 
@@ -497,8 +497,8 @@ export default function AdminBackupsPage() {
               // A new location or a new folder gets checked right away; other edits just save
               run: () =>
                 !exists || full.locations.find((x) => x.id === loc.id)?.path !== loc.path
-                  ? saveAndCheck(next, loc, exists ? `${loc.name} saved` : `${loc.name} added`, full)
-                  : saveSettings(next, `${loc.name} saved`),
+                  ? saveAndCheck(next, loc, exists ? 'Saved' : `${loc.name} added`, full)
+                  : saveSettings(next, 'Saved'),
             })
           }}
         />

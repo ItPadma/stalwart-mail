@@ -252,3 +252,47 @@ server {
         proxy_set_header Connection $connection_upgrade;
     }
 }
+
+# meet.<domain> (grey cloud / DNS-only) → Jitsi Meet (optional overlay: docker-compose.jitsi.prod.yml)
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name meet.${DOMAIN};
+
+    set $jitsi http://jitsi-web:80;
+    set $adminapi http://admin-api:3000;
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "same-origin" always;
+
+    # Branded Office Meet landing page (replaces Jitsi's default Earth/app-store welcome page)
+    location = / {
+        proxy_pass $adminapi/admin-api/public/meet-home;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    # Live watermark & meeting limits (configured in Admin › Meet settings)
+    location ~ ^/office-meet/(meet-branding|meet-watermark|meet-watermark\.js|meet-config\.js|meet-end|meet-count|meet-leave|meet-guest-token|meet-verify-passcode)$ {
+        proxy_pass $adminapi/admin-api/public/$1$is_args$args;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    location / {
+        proxy_pass $jitsi;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Accept-Encoding "";
+        sub_filter '<script src="libs/app.bundle.min.js' '<script src="/office-meet/meet-config.js"></script><script src="libs/app.bundle.min.js';
+        sub_filter '</body>' '<script src="/office-meet/meet-watermark.js" defer></script></body>';
+        sub_filter_once on;
+        proxy_read_timeout 3600s;
+    }
+}
